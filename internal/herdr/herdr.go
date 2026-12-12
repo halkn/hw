@@ -151,7 +151,7 @@ func (c Client) Foreground(pane string) (Foreground, error) {
 		return Foreground{}, err
 	}
 	var r struct {
-		Info struct {
+		Info *struct {
 			Group     int `json:"foreground_process_group_id"`
 			Shell     int `json:"shell_pid"`
 			Processes []struct {
@@ -161,6 +161,10 @@ func (c Client) Foreground(pane string) (Foreground, error) {
 	}
 	if err := decode(out, &r); err != nil {
 		return Foreground{}, fmt.Errorf("herdr pane process-info: %w", err)
+	}
+	// A pane herdr cannot describe is not known to be idle.
+	if r.Info == nil || r.Info.Shell == 0 {
+		return Foreground{}, fmt.Errorf("herdr pane process-info: no process info for %s", pane)
 	}
 	if r.Info.Group == r.Info.Shell {
 		return Foreground{}, nil

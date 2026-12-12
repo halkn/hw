@@ -65,6 +65,15 @@ func TestForeground(t *testing.T) {
 	}
 }
 
+func TestForegroundWithoutProcessInfoIsAnError(t *testing.T) {
+	for _, body := range []string{`{"result":{}}`, `{"result":{"process_info":null}}`, `{"result":{"process_info":{"foreground_process_group_id":0,"shell_pid":0}}}`} {
+		testutil.Stub(t, map[string]string{"herdr": "echo '" + body + "'"})
+		if fg, err := (Client{Stderr: io.Discard}).Foreground("w1:p1"); err == nil {
+			t.Errorf("%s: Foreground = %+v, want an error", body, fg)
+		}
+	}
+}
+
 func TestRefusalCarriesHerdrsMessage(t *testing.T) {
 	testutil.Stub(t, map[string]string{"herdr": `echo '{"error":{"code":"workspace_not_found","message":"no such workspace"}}'; exit 1`})
 	err := Client{}.FocusWorkspace("w9")
