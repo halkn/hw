@@ -1,10 +1,3 @@
-// Package cli is hw's command line. The judgement stays with git, gh, az and
-// herdr; what is hw's is where a worktree lands, how their arguments are put
-// together, and the rows. Given its arguments, no subcommand asks anything;
-// repo, branch, pr and rm open a picker only when given none on a terminal.
-// The layout:
-//
-//	$WT_ROOT/<owner>/<repo>/<branch, with / folded to ->
 package cli
 
 import (
@@ -91,7 +84,6 @@ type Env struct {
 	Terminal func() (*os.File, error)
 }
 
-// exitError is a failure whose reason, if any, is already on stderr.
 type exitError struct {
 	code int
 }
@@ -117,8 +109,8 @@ func Run(ctx context.Context, args []string, env Env) int {
 	return a.report(a.dispatch(args))
 }
 
-// report writes err's reason and returns the exit status it stands for. A
-// tool that failed already wrote its own reason, and its status is passed on.
+// A tool that failed has already written its own reason; only its exit status
+// is passed on.
 func (a *app) report(err error) int {
 	if err == nil {
 		return 0

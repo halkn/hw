@@ -3,7 +3,6 @@ version: 2
 builds:
   - env:
       - CGO_ENABLED=0
-    # The two machines hw runs on: macOS and Linux under WSL.
     targets:
       - darwin_arm64
       - linux_amd64

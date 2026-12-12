@@ -10,7 +10,6 @@ linters:
     - usestdlibvars
   settings:
     errcheck:
-      # A failed write to stdout or stderr has nowhere left to be reported.
       exclude-functions:
         - fmt.Fprint
         - fmt.Fprintf

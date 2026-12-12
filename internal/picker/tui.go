@@ -109,9 +109,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.result = Result{Rows: rows}
 				return m, tea.Quit
 			}
-			return m, m.chooseTyped()
+			return m, m.acceptTypedQuery()
 		case "alt+enter":
-			return m, m.chooseTyped()
+			return m, m.acceptTypedQuery()
 		case "up", "ctrl+p", "ctrl+k":
 			m.state.Move(-1)
 			return m, m.previewCmd()
@@ -130,8 +130,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmd, m.previewCmd())
 }
 
-// chooseTyped makes the query the choice, when the picker allows it.
-func (m *model) chooseTyped() tea.Cmd {
+func (m *model) acceptTypedQuery() tea.Cmd {
 	if !m.opts.Typed {
 		return nil
 	}

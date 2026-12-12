@@ -7,15 +7,12 @@ import (
 	"strings"
 )
 
-// fetch brings only the one branch into its remote-tracking ref, even when
-// origin's history rewrote it.
+// The + refspec takes the branch even when origin's history rewrote it.
 func (a *app) fetch(main, branch string) bool {
 	return a.gitOK(main, "fetch", "-q", "origin", "+refs/heads/"+branch+":refs/remotes/origin/"+branch)
 }
 
-// reuse checks that an existing directory holds the branch asked for: / folds
-// to -, so another branch may be sitting there. With qualified, a branch
-// qualified by an owner also counts, as gh names a fork's head that way.
+// gh names a fork's head qualified by its owner.
 func (a *app) reuse(wtPath, branch string, qualified bool) error {
 	held, _ := a.gitOut(wtPath, "symbolic-ref", "--short", "-q", "HEAD")
 	if held == branch || (qualified && strings.HasSuffix(held, "/"+branch)) {
@@ -31,11 +28,7 @@ func (a *app) warnf(format string, args ...any) {
 	fmt.Fprintf(a.env.Stderr, "hw: "+format+"\n", args...)
 }
 
-// forward brings a pull request's head up to origin when that only moves it
-// forward: its head moves on after the worktree is made. A diverged or dirty
-// one is left at its own tip, with a word. at is the worktree that has it
-// checked out, if any.
-func (a *app) forward(main, branch, at string) {
+func (a *app) fastForwardToOrigin(main, branch, at string) {
 	local, remote := "refs/heads/"+branch, "refs/remotes/origin/"+branch
 	if !a.gitOK(main, "merge-base", "--is-ancestor", local, remote) {
 		if !a.gitOK(main, "merge-base", "--is-ancestor", remote, local) {
@@ -52,15 +45,8 @@ func (a *app) forward(main, branch, at string) {
 	_ = a.gitLoud(main, "branch", "-f", "-q", "--", branch, remote)
 }
 
-// add returns the branch's worktree, making it when there is none. A branch
-// already checked out somewhere, the main checkout included, is used where it
-// is. Otherwise, with no base, it is picked up where it already is, locally
-// and then on origin, so one that exists only on the remote is tracked rather
-// than forked from HEAD, which herdr's own `worktree create` does. When origin
-// cannot be reached, what the last fetch knew of it still counts. A base
-// always means a new branch, resolved like a fresh one against the working
-// directory. With fromOrigin, the branch has to come from origin and is
-// brought up to it, as a pull request's head is.
+// herdr's own `worktree create` forks from HEAD, even for a branch that exists
+// only on origin.
 func (a *app) add(main, branch, base string, fromOrigin bool) (string, error) {
 	var start string
 	var err error
@@ -81,7 +67,7 @@ func (a *app) add(main, branch, base string, fromOrigin bool) (string, error) {
 			return "", failf("%s is already checked out at %s, so <base> cannot apply", branch, at)
 		}
 		if fromOrigin {
-			a.forward(main, branch, at)
+			a.fastForwardToOrigin(main, branch, at)
 		}
 		return at, nil
 	}
@@ -89,7 +75,6 @@ func (a *app) add(main, branch, base string, fromOrigin bool) (string, error) {
 	wtPath := a.worktreePath(main, branch)
 	switch {
 	case a.isDir(wtPath):
-		// Not checked out anywhere, so whatever sits here is another branch.
 		if err := a.reuse(wtPath, branch, false); err != nil {
 			return "", err
 		}
@@ -98,7 +83,7 @@ func (a *app) add(main, branch, base string, fromOrigin bool) (string, error) {
 		err = a.gitLoud(main, "worktree", "add", "-b", branch, wtPath, start)
 	case a.hasRef(main, "refs/heads/"+branch):
 		if fromOrigin {
-			a.forward(main, branch, "")
+			a.fastForwardToOrigin(main, branch, "")
 		}
 		err = a.gitLoud(main, "worktree", "add", wtPath, branch)
 	default:
@@ -127,7 +112,6 @@ func (a *app) cmdRepo(args []string) error {
 		return usageError("hw repo <spec|path>")
 	}
 	spec := args[0]
-	// Checked before a clone is made that could not be opened.
 	if err := a.requireHerdr(); err != nil {
 		return err
 	}
@@ -156,7 +140,6 @@ func (a *app) cmdBranch(args []string) error {
 	if len(args) > 1 {
 		base = args[1]
 	}
-	// Checked before a worktree is made that could not be opened.
 	if err := a.requireHerdr(); err != nil {
 		return err
 	}
@@ -171,10 +154,8 @@ func (a *app) cmdBranch(args []string) error {
 	return a.open(wtPath)
 }
 
-// cmdPR leaves a GitHub pull request to `gh pr checkout`, which qualifies the
-// local branch by owner when a fork's head is its default branch. On Azure
-// DevOps the head is fetched from origin, so a pull request from a fork is not
-// reached.
+// `gh pr checkout` qualifies the local branch by owner when a fork's head is
+// its default branch.
 func (a *app) cmdPR(args []string) error {
 	if len(args) == 0 {
 		if tty := a.terminal(); tty != nil {

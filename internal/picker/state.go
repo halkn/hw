@@ -1,6 +1,3 @@
-// Package picker is the full-screen list the herdr popups open. Filtering,
-// the cursor and the marks live in State, apart from the screen, so they can
-// be tested without a terminal.
 package picker
 
 import "github.com/sahilm/fuzzy"

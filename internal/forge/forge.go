@@ -1,7 +1,5 @@
-// Package forge asks gh and az about pull requests, and rpo about clones. Each
-// runs in the directory it is given, which is how gh and az pick the
-// repository. Their own stderr is passed through, and a failure carries their
-// exit status as an *exec.ExitError.
+// Package forge runs gh, az and rpo. gh and az pick the repository from the
+// directory they run in.
 package forge
 
 import (

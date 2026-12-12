@@ -14,7 +14,6 @@ func (a *app) gitCmd(dir string, args ...string) *exec.Cmd {
 	return cmd
 }
 
-// gitOut is git's stdout without the final newline; git's stderr is dropped.
 func (a *app) gitOut(dir string, args ...string) (string, error) {
 	cmd := a.gitCmd(dir, args...)
 	var out bytes.Buffer
@@ -28,9 +27,6 @@ func (a *app) gitOK(dir string, args ...string) bool {
 	return err == nil
 }
 
-// gitLoud runs git with all its output on stderr: stdout carries only hw's
-// own results. A failure passes git's exit status on, its reason already
-// written.
 func (a *app) gitLoud(dir string, args ...string) error {
 	cmd := a.gitCmd(dir, args...)
 	cmd.Stdout, cmd.Stderr = a.env.Stderr, a.env.Stderr
@@ -46,13 +42,12 @@ func (a *app) hasRef(dir, ref string) bool {
 }
 
 type worktree struct {
-	path string
-	// branch is the name under refs/heads/, empty for a detached HEAD.
+	path   string
 	branch string
 }
 
-// worktrees is every worktree of the repository at dir. `git worktree list`
-// always names the main checkout first, whichever worktree git is asked from.
+// `git worktree list` always names the main checkout first, whichever worktree
+// git is asked from.
 func (a *app) worktrees(dir string) ([]worktree, error) {
 	out, err := a.gitOut(dir, "worktree", "list", "--porcelain")
 	if err != nil || out == "" {
@@ -69,7 +64,6 @@ func (a *app) worktrees(dir string) ([]worktree, error) {
 	return wts, nil
 }
 
-// mainCheckout is the checkout every worktree of the repository hangs off.
 func (a *app) mainCheckout(dir string) (string, error) {
 	wts, err := a.worktrees(dir)
 	if err != nil {
@@ -78,7 +72,6 @@ func (a *app) mainCheckout(dir string) (string, error) {
 	return wts[0].path, nil
 }
 
-// checkedOut is the worktree, wherever it is, that has the branch checked out.
 func (a *app) checkedOut(main, branch string) (string, bool) {
 	wts, _ := a.worktrees(main)
 	for _, w := range wts {
@@ -89,8 +82,7 @@ func (a *app) checkedOut(main, branch string) (string, bool) {
 	return "", false
 }
 
-// host is read off origin's URL as configured, before any insteadOf rewrites
-// it.
+// origin's URL is read as configured, before any insteadOf rewrites it.
 func (a *app) host() (string, error) {
 	url, err := a.gitOut(".", "config", "--get", "remote.origin.url")
 	if err != nil {

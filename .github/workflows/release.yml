@@ -23,7 +23,6 @@ jobs:
           cache-dependency-path: |
             go.sum
             tools.sum
-      # The version tools.mod pins, rather than goreleaser-action's download.
       - run: go tool -modfile=tools.mod goreleaser release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

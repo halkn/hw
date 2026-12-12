@@ -14,7 +14,6 @@ func (a *app) requireHerdr() error {
 	return nil
 }
 
-// workspaces is read once per invocation, and again only after it failed.
 func (a *app) workspaces() ([]herdr.Workspace, error) {
 	if a.wsLoaded {
 		return a.ws, nil
@@ -30,14 +29,13 @@ func (a *app) workspaces() ([]herdr.Workspace, error) {
 	return ws, nil
 }
 
-// forget drops what was read from herdr, which an action may have changed.
 func (a *app) forget() {
 	a.ws, a.wsLoaded = nil, false
 	clear(a.panes)
 }
 
-// isFocused is whether w is the workspace herdr ran the command over: the id
-// it hands a custom command, else the one marked focused.
+// herdr hands a custom command the workspace it ran over as
+// HERDR_ACTIVE_WORKSPACE_ID.
 func (a *app) isFocused(w herdr.Workspace) bool {
 	if id := a.env.Getenv("HERDR_ACTIVE_WORKSPACE_ID"); id != "" {
 		return w.ID == id
@@ -57,9 +55,7 @@ func (a *app) workspacePanes(ws string) ([]herdr.Pane, error) {
 	return p, nil
 }
 
-// herdrDid takes the outcome of an action on herdr: what was read from herdr
-// may no longer hold, and a refusal is reported in herdr's words.
-func (a *app) herdrDid(err error) error {
+func (a *app) afterHerdrAction(err error) error {
 	a.forget()
 	if err == nil {
 		return nil
@@ -67,9 +63,7 @@ func (a *app) herdrDid(err error) error {
 	return fmt.Errorf("hw: %w", err)
 }
 
-// open gives a clone a workspace of its own, focused when one is already open
-// on it. A worktree goes to herdr's `worktree open`, which focuses a workspace
-// already open on it.
+// herdr's `worktree open` focuses a workspace already open on the worktree.
 func (a *app) open(dir string) error {
 	dir = a.resolve(dir)
 	main, err := a.mainCheckout(dir)
@@ -81,12 +75,12 @@ func (a *app) open(dir string) error {
 		return err
 	}
 	if a.resolve(main) != dir {
-		return a.herdrDid(a.env.Herdr.OpenWorktree(main, dir))
+		return a.afterHerdrAction(a.env.Herdr.OpenWorktree(main, dir))
 	}
 	for _, w := range ws {
 		if w.Path != "" && a.resolve(w.Path) == dir {
-			return a.herdrDid(a.env.Herdr.FocusWorkspace(w.ID))
+			return a.afterHerdrAction(a.env.Herdr.FocusWorkspace(w.ID))
 		}
 	}
-	return a.herdrDid(a.env.Herdr.CreateWorkspace(dir))
+	return a.afterHerdrAction(a.env.Herdr.CreateWorkspace(dir))
 }

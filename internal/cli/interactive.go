@@ -12,7 +12,6 @@ import (
 	"github.com/halkn/hw/internal/picker"
 )
 
-// terminal is the picker's screen, or nil when there is none to draw on.
 func (a *app) terminal() *os.File {
 	tty, err := a.env.Terminal()
 	if err != nil {
@@ -21,9 +20,8 @@ func (a *app) terminal() *os.File {
 	return tty
 }
 
-// interactive runs a picker flow in a herdr popup, which closes as soon as
-// its command ends and takes what was printed with it: a failure waits for a
-// key first. A canceled picker is not a failure.
+// A herdr popup closes as soon as its command ends and takes what was printed
+// with it, so a failure waits for a key first.
 func (a *app) interactive(tty *os.File, flow func() error) error {
 	defer func() { _ = tty.Close() }()
 	err := flow()
@@ -35,11 +33,8 @@ func (a *app) interactive(tty *os.File, flow func() error) error {
 	return &exitError{code: code}
 }
 
-// enterFocused makes the focused workspace's checkout the working directory,
-// not the popup's cwd, so a pane cd'd elsewhere does not change the
-// repository, and standing in it keeps rm from removing it.
-func (a *app) enterFocused() error {
-	dir, err := a.focused()
+func (a *app) enterFocusedCheckout() error {
+	dir, err := a.focusedCheckout()
 	if err != nil {
 		return err
 	}
@@ -63,8 +58,6 @@ func (a *app) pickRepo(tty *os.File) error {
 		if !a.env.Rpo.Installed() {
 			return failf("rpo is not installed")
 		}
-		// Listed before the picker opens rather than from inside it, so a
-		// failure is reported instead of showing an empty list.
 		dirs, err := a.env.Rpo.List(a.env.Dir)
 		if err != nil {
 			return err
@@ -89,7 +82,7 @@ func (a *app) pickRepo(tty *os.File) error {
 
 func (a *app) pickBranch(tty *os.File) error {
 	return a.interactive(tty, func() error {
-		if err := a.enterFocused(); err != nil {
+		if err := a.enterFocusedCheckout(); err != nil {
 			return err
 		}
 		rows, err := a.branchRows()
@@ -117,7 +110,7 @@ func (a *app) pickBranch(tty *os.File) error {
 
 func (a *app) pickPR(tty *os.File) error {
 	return a.interactive(tty, func() error {
-		if err := a.enterFocused(); err != nil {
+		if err := a.enterFocusedCheckout(); err != nil {
 			return err
 		}
 		rows, err := a.prRows()
@@ -135,14 +128,12 @@ func (a *app) pickPR(tty *os.File) error {
 	})
 }
 
-// pickSpaces asks once before acting. A refused rm is offered once more with
-// -f while the worktree is still there; nothing else is asked.
 func (a *app) pickSpaces(tty *os.File) error {
 	return a.interactive(tty, func() error {
-		if err := a.enterFocused(); err != nil {
+		if err := a.enterFocusedCheckout(); err != nil {
 			return err
 		}
-		rows, err := a.spaceRows()
+		rows, err := a.cleanupRows()
 		if err != nil {
 			return err
 		}
@@ -195,8 +186,6 @@ func (a *app) cleanUp(tty io.ReadWriter, chosen []row) error {
 	return nil
 }
 
-// dirPreview is a checkout's status and log; a directory that is not one
-// still gets a listing. Whatever git refuses is left out rather than failing.
 func (a *app) dirPreview(dir string) string {
 	if dir == "" {
 		return ""
@@ -221,7 +210,6 @@ func (a *app) dirPreview(dir string) string {
 	return b.String()
 }
 
-// branchPreview reads the local branch before origin's.
 func (a *app) branchPreview(branch string) string {
 	for _, ref := range []string{"refs/heads/" + branch, "refs/remotes/origin/" + branch} {
 		if log, err := a.gitOut(".", "log", "--oneline", "--decorate", "--color=always", "-15", ref, "--"); err == nil {
@@ -231,7 +219,6 @@ func (a *app) branchPreview(branch string) string {
 	return "a new branch from HEAD"
 }
 
-// readKey reads one key press without waiting for enter.
 func readKey(tty io.Reader) byte {
 	if f, ok := tty.(*os.File); ok {
 		if state, err := term.MakeRaw(int(f.Fd())); err == nil {

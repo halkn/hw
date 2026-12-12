@@ -1,4 +1,3 @@
-// Package testutil puts stand-ins for external commands on PATH.
 package testutil
 
 import (
@@ -8,9 +7,6 @@ import (
 	"testing"
 )
 
-// Stub writes a shell script named name into a directory that replaces PATH,
-// so only the stubbed commands and the system's /bin and /usr/bin are found.
-// Every call is appended to the returned log as "name args...".
 func Stub(t *testing.T, scripts map[string]string) (log string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -25,7 +21,6 @@ func Stub(t *testing.T, scripts map[string]string) (log string) {
 	return log
 }
 
-// Calls reads the log Stub returned, one call per element.
 func Calls(t *testing.T, log string) []string {
 	t.Helper()
 	b, err := os.ReadFile(log)

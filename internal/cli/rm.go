@@ -7,10 +7,8 @@ import (
 	"strings"
 )
 
-// target resolves an rm argument: a path; else a branch of the repository
-// here that has a worktree under the root or exists at all; else an open
-// workspace's id. A branch comes before an id, which is herdr's to number
-// (w1, w2, ...).
+// A workspace id (w1, w2, ...) is numbered by herdr, so a branch is tried
+// before it.
 func (a *app) target(arg string) (string, error) {
 	if strings.Contains(arg, "/") && a.isDir(arg) {
 		return a.resolve(arg), nil
@@ -36,10 +34,7 @@ func (a *app) target(arg string) (string, error) {
 	return byBranch, nil
 }
 
-// removable takes only a directory of the layout under the root, which keeps
-// out the main checkout and Claude Code's .claude/worktrees (an agent may
-// still be running there). The one thing git removes without complaint is
-// the worktree the caller stands in, so that is refused here as well.
+// git removes the worktree the caller stands in without complaint.
 func (a *app) removable(wtPath string) error {
 	root, resolved := a.resolve(a.root()), a.resolve(wtPath)
 	if !inLayout(resolved, root) {
@@ -54,12 +49,9 @@ func (a *app) removable(wtPath string) error {
 	return nil
 }
 
-// merged is whether origin's default branch contains the branch, or, what a
-// squash merge leaves, merging it there changes nothing. Its upstream does
-// not count: a pushed branch whose pull request is still open is not merged.
 // git's own `branch -d` and `--merged` take a squash-merged branch as
 // unmerged.
-func (a *app) merged(main, branch string) bool {
+func (a *app) mergedIntoDefault(main, branch string) bool {
 	local := "refs/heads/" + branch
 	if a.gitOK(main, "merge-base", "--is-ancestor", local, "refs/remotes/origin/HEAD") {
 		return true
@@ -72,9 +64,7 @@ func (a *app) merged(main, branch string) bool {
 	return err == nil && tree == base
 }
 
-// dropBranch deletes the branch once its worktree is gone, unless it is the
-// default branch or not merged.
-func (a *app) dropBranch(main, branch string) {
+func (a *app) dropIfMerged(main, branch string) {
 	if branch == "" {
 		return
 	}
@@ -86,25 +76,19 @@ func (a *app) dropBranch(main, branch string) {
 	if branch == strings.TrimPrefix(def, "origin/") {
 		return
 	}
-	if a.merged(main, branch) {
+	if a.mergedIntoDefault(main, branch) {
 		_ = a.gitLoud(main, "branch", "-D", "-q", "--", branch)
 		return
 	}
 	a.warnf("kept the branch %s, which is not merged into %s", branch, def)
 }
 
-// rmPlan is what removing a worktree means for the open workspaces.
 type rmPlan struct {
-	// carrier is the workspace whose checkout it is, which herdr's `worktree
-	// remove` closes.
-	carrier string
-	// close is the workspaces with no checkout of their own whose panes are
-	// all inside it, closed with it (not the focused one).
-	close []string
-	// stranded is the panes of any other workspace inside it, only named.
-	stranded []string
-	// check is every pane that would lose its directory.
-	check []string
+	// carrier is closed by herdr's `worktree remove`.
+	carrier      string
+	alsoClose    []string
+	leftBehind   []string
+	panesToCheck []string
 }
 
 func (a *app) plan(wtPath string) (rmPlan, error) {
@@ -123,7 +107,7 @@ func (a *app) plan(wtPath string) (rmPlan, error) {
 		if w.Path != "" && a.resolve(w.Path) == wtPath {
 			p.carrier = w.ID
 			for _, pane := range panes {
-				p.check = append(p.check, pane.ID)
+				p.panesToCheck = append(p.panesToCheck, pane.ID)
 			}
 			continue
 		}
@@ -139,11 +123,11 @@ func (a *app) plan(wtPath string) (rmPlan, error) {
 		if len(here) == 0 {
 			continue
 		}
-		p.check = append(p.check, here...)
+		p.panesToCheck = append(p.panesToCheck, here...)
 		if w.Path == "" && outside == 0 && !a.isFocused(w) {
-			p.close = append(p.close, w.ID)
+			p.alsoClose = append(p.alsoClose, w.ID)
 		} else {
-			p.stranded = append(p.stranded, here...)
+			p.leftBehind = append(p.leftBehind, here...)
 		}
 	}
 	return p, nil
@@ -162,10 +146,8 @@ func (a *app) idle(wtPath string, panes []string) error {
 	return nil
 }
 
-// rmOne removes one worktree. herdr's `worktree remove` closes only the
-// workspace that carries the checkout and removes regardless of what runs in
-// it, so the rest is hw's (plan). Outside herdr there are no panes to check,
-// and git alone removes it.
+// herdr's `worktree remove` closes only the workspace that carries the
+// checkout and removes regardless of what runs in it.
 func (a *app) rmOne(wtPath string, force bool) error {
 	main, err := a.mainCheckout(wtPath)
 	if err != nil {
@@ -186,13 +168,13 @@ func (a *app) rmOne(wtPath string, force bool) error {
 		a.warnf("not inside herdr; removing with git alone")
 	}
 	if !force {
-		if err := a.idle(wtPath, p.check); err != nil {
+		if err := a.idle(wtPath, p.panesToCheck); err != nil {
 			return err
 		}
 	}
 
 	if p.carrier != "" {
-		if err := a.herdrDid(a.env.Herdr.RemoveWorktree(p.carrier, force)); err != nil {
+		if err := a.afterHerdrAction(a.env.Herdr.RemoveWorktree(p.carrier, force)); err != nil {
 			return err
 		}
 	} else {
@@ -206,15 +188,14 @@ func (a *app) rmOne(wtPath string, force bool) error {
 	}
 	_ = os.Remove(filepath.Dir(wtPath))
 
-	closeErr := a.closeAll(p.close)
-	for _, pane := range p.stranded {
+	closeErr := a.closeAll(p.alsoClose)
+	for _, pane := range p.leftBehind {
 		a.warnf("%s is left in the removed %s", pane, wtPath)
 	}
-	a.dropBranch(main, branch)
+	a.dropIfMerged(main, branch)
 	return closeErr
 }
 
-// rm attempts every target, and fails with the last refusal's status.
 func (a *app) rm(force bool, targets []string) error {
 	code := 0
 	for _, arg := range targets {
@@ -275,11 +256,10 @@ func (a *app) cmdClose(ids []string) error {
 	return a.closeAll(ids)
 }
 
-// closeAll attempts every workspace and reports each refusal.
 func (a *app) closeAll(ids []string) error {
 	var err error
 	for _, id := range ids {
-		if a.report(a.herdrDid(a.env.Herdr.CloseWorkspace(id))) != 0 {
+		if a.report(a.afterHerdrAction(a.env.Herdr.CloseWorkspace(id))) != 0 {
 			err = errSilent
 		}
 	}

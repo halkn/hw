@@ -8,21 +8,15 @@ import (
 	"github.com/halkn/hw/internal/forge"
 )
 
-// A row is what a picker shows and the argument hw takes for it. The rows
-// commands print them as `<display>\t<argument>...`.
 type row struct {
 	display string
-	// action is the subcommand a cleanup row stands for: rm or close.
-	action string
-	arg    string
-	// dir is the directory a cleanup row is about, empty for a workspace off
-	// a checkout.
-	dir string
+	action  string
+	arg     string
+	dir     string
 }
 
-// branchRows is the branches checked out in a worktree, then the other local
-// ones, then those only origin has, each most recent first. lstrip rather
-// than short, which turns into heads/<name> when a tag shares the name.
+// lstrip rather than short, which turns into heads/<name> when a tag shares
+// the name.
 func (a *app) branchRows() ([]row, error) {
 	wts, err := a.worktrees(".")
 	if err != nil {
@@ -94,12 +88,7 @@ func (a *app) prRows() ([]row, error) {
 	return rows, nil
 }
 
-// spaceRows is every open workspace other than the focused one, whose shells
-// the picker was opened from, and every worktree under the root with no
-// workspace. A worktree is removed by its path, once however many workspaces
-// stand on it; any other workspace is only closed, so a clone is never
-// deleted from here.
-func (a *app) spaceRows() ([]row, error) {
+func (a *app) cleanupRows() ([]row, error) {
 	root := a.resolve(a.root())
 	ws, err := a.workspaces()
 	if err != nil {
@@ -158,14 +147,13 @@ func (a *app) cmdBranches() error { return a.printRows(a.branchRows()) }
 func (a *app) cmdPRs() error { return a.printRows(a.prRows()) }
 
 func (a *app) cmdSpaces() error {
-	rows, err := a.spaceRows()
+	rows, err := a.cleanupRows()
 	for _, r := range rows {
 		fmt.Fprintf(a.env.Stdout, "%s\t%s\t%s\t%s\n", r.display, r.action, r.arg, r.dir)
 	}
 	return err
 }
 
-// cmdList reads the layout rather than herdr, so it works outside herdr too.
 func (a *app) cmdList() error {
 	root := a.resolve(a.root())
 	for _, dir := range layoutDirs(root) {
@@ -174,9 +162,7 @@ func (a *app) cmdList() error {
 	return nil
 }
 
-// focused is the focused workspace's checkout. The pane's cwd only stands in
-// for a workspace off a checkout, as it moves with every cd in that pane.
-func (a *app) focused() (string, error) {
+func (a *app) focusedCheckout() (string, error) {
 	ws, err := a.workspaces()
 	if err != nil {
 		return "", err
@@ -197,7 +183,7 @@ func (a *app) focused() (string, error) {
 }
 
 func (a *app) cmdFocused() error {
-	dir, err := a.focused()
+	dir, err := a.focusedCheckout()
 	if err != nil {
 		return err
 	}

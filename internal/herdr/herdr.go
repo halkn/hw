@@ -30,7 +30,6 @@ type Pane struct {
 	Cwd string
 }
 
-// Foreground is what a pane runs in front of its shell.
 type Foreground struct {
 	// Busy is decided by the process group, not by the names, which herdr may
 	// not be able to read and which differ between a login shell (-zsh) and
@@ -39,7 +38,6 @@ type Foreground struct {
 	What string
 }
 
-// Client runs herdr; stderr receives herdr's own stderr from the queries.
 type Client struct {
 	Stderr io.Writer
 }
@@ -58,8 +56,6 @@ func (c Client) query(args ...string) ([]byte, error) {
 	return cmd.Output()
 }
 
-// do runs a command whose answer is not wanted, and turns a refusal into the
-// message a person reads.
 func (c Client) do(args ...string) error {
 	if !c.Installed() {
 		return ErrNotInstalled
@@ -162,7 +158,6 @@ func (c Client) Foreground(pane string) (Foreground, error) {
 	if err := decode(out, &r); err != nil {
 		return Foreground{}, fmt.Errorf("herdr pane process-info: %w", err)
 	}
-	// A pane herdr cannot describe is not known to be idle.
 	if r.Info == nil || r.Info.Shell == 0 {
 		return Foreground{}, fmt.Errorf("herdr pane process-info: no process info for %s", pane)
 	}

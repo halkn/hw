@@ -1,5 +1,3 @@
-// hw opens and removes the git worktrees and herdr workspaces of
-// $WT_ROOT/<owner>/<repo>/<branch>.
 package main
 
 import (
@@ -43,9 +41,6 @@ func main() {
 	os.Exit(code)
 }
 
-// terminal is the picker's screen. stdin and stderr have to be a terminal,
-// which leaves stdout free to be captured; the picker itself draws on
-// /dev/tty.
 func terminal() (*os.File, error) {
 	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stderr.Fd())) {
 		return nil, nil
