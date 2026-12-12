@@ -315,6 +315,7 @@ func TestSpaces(t *testing.T) {
 	f.workspace(herdr.Workspace{ID: "w3", Number: 3, Label: "dup"})
 	f.workspace(herdr.Workspace{ID: "w4", Number: 4, Label: "again", Path: f.wt + "/feature-a"})
 	f.workspace(herdr.Workspace{ID: "w5", Number: 5, Label: "~", Path: f.home + "/else"})
+	f.workspace(herdr.Workspace{ID: "w6", Number: 6, Label: "next", Path: f.home + "2/proj"})
 
 	// The open workspaces first, each worktree once, then every worktree
 	// under the root with none.
@@ -322,6 +323,7 @@ func TestSpaces(t *testing.T) {
 		"[2] owner/proj feature/a\trm\t" + f.wt + "/feature-a\t" + f.wt + "/feature-a",
 		"[3] dup\tclose\tw3\t",
 		"[5] ~/else\tclose\tw5\t" + f.home + "/else",
+		"[6] " + f.home + "2/proj\tclose\tw6\t" + f.home + "2/proj",
 		"[-] owner/proj based\trm\t" + f.wt + "/based\t" + f.wt + "/based",
 	}, "\n") + "\n"
 	if got := f.mustRun("spaces").stdout; got != want {

@@ -132,8 +132,8 @@ func (a *app) spaceRows() ([]row, error) {
 		shown := w.Label
 		if dir != "" {
 			shown = dir
-			if rest, ok := strings.CutPrefix(dir, a.env.Home); ok && a.env.Home != "" {
-				shown = "~" + rest
+			if a.env.Home != "" && within(dir, a.env.Home) {
+				shown = "~" + strings.TrimPrefix(dir, a.env.Home)
 			}
 		}
 		rows = append(rows, row{display: fmt.Sprintf("[%d] %s", w.Number, shown), action: "close", arg: w.ID, dir: dir})
