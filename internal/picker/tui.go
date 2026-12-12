@@ -109,17 +109,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.result = Result{Rows: rows}
 				return m, tea.Quit
 			}
-			if m.opts.Typed {
-				m.result = Result{Query: m.state.Query()}
-				return m, tea.Quit
-			}
-			return m, nil
+			return m, m.chooseTyped()
 		case "alt+enter":
-			if m.opts.Typed {
-				m.result = Result{Query: m.state.Query()}
-				return m, tea.Quit
-			}
-			return m, nil
+			return m, m.chooseTyped()
 		case "up", "ctrl+p", "ctrl+k":
 			m.state.Move(-1)
 			return m, m.previewCmd()
@@ -127,23 +119,32 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.state.Move(1)
 			return m, m.previewCmd()
 		case "tab":
-			if m.opts.Multi {
-				m.state.Toggle()
-				m.state.Move(1)
-			}
-			return m, m.previewCmd()
+			return m, m.mark(1)
 		case "shift+tab":
-			if m.opts.Multi {
-				m.state.Toggle()
-				m.state.Move(-1)
-			}
-			return m, m.previewCmd()
+			return m, m.mark(-1)
 		}
 	}
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
 	m.state.SetQuery(m.input.Value())
 	return m, tea.Batch(cmd, m.previewCmd())
+}
+
+// chooseTyped makes the query the choice, when the picker allows it.
+func (m *model) chooseTyped() tea.Cmd {
+	if !m.opts.Typed {
+		return nil
+	}
+	m.result = Result{Query: m.state.Query()}
+	return tea.Quit
+}
+
+func (m *model) mark(step int) tea.Cmd {
+	if m.opts.Multi {
+		m.state.Toggle()
+		m.state.Move(step)
+	}
+	return m.previewCmd()
 }
 
 func (m *model) View() tea.View {

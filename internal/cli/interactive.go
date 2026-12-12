@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"slices"
 	"strings"
 
 	"golang.org/x/term"
@@ -173,8 +172,6 @@ func (a *app) pickSpaces(tty *os.File) error {
 func (a *app) cleanUp(tty io.ReadWriter, chosen []row) error {
 	failed := false
 	for _, r := range chosen {
-		// Each action may close workspaces the next one would read.
-		a.forget()
 		var err error
 		if r.action == "rm" {
 			err = a.rm(false, []string{r.arg})
@@ -186,7 +183,6 @@ func (a *app) cleanUp(tty io.ReadWriter, chosen []row) error {
 		}
 		if r.action == "rm" && a.isDir(r.arg) &&
 			confirm(tty, "remove "+r.display+" anyway, discarding its changes and what runs in it?") {
-			a.forget()
 			if a.rm(true, []string{r.arg}) == nil {
 				continue
 			}
@@ -213,8 +209,7 @@ func (a *app) dirPreview(dir string) string {
 		return b.String()
 	}
 	b.WriteString("\n")
-	if a.gitOK(dir, "rev-parse", "--is-inside-work-tree") {
-		status, _ := a.gitOut(dir, "-c", "color.ui=always", "status", "--short", "--branch")
+	if status, err := a.gitOut(dir, "-c", "color.ui=always", "status", "--short", "--branch"); err == nil {
 		log, _ := a.gitOut(dir, "log", "--oneline", "--decorate", "--color=always", "-15")
 		b.WriteString(status + "\n\n" + log + "\n")
 		return b.String()
@@ -229,11 +224,9 @@ func (a *app) dirPreview(dir string) string {
 // branchPreview reads the local branch before origin's.
 func (a *app) branchPreview(branch string) string {
 	for _, ref := range []string{"refs/heads/" + branch, "refs/remotes/origin/" + branch} {
-		if !a.gitOK(".", "rev-parse", "-q", "--verify", ref) {
-			continue
+		if log, err := a.gitOut(".", "log", "--oneline", "--decorate", "--color=always", "-15", ref, "--"); err == nil {
+			return log
 		}
-		log, _ := a.gitOut(".", "log", "--oneline", "--decorate", "--color=always", "-15", ref)
-		return log
 	}
 	return "a new branch from HEAD"
 }
@@ -258,7 +251,8 @@ func pause(tty io.ReadWriter) {
 
 func confirm(tty io.ReadWriter, question string) bool {
 	fmt.Fprintf(tty, "%s [y/N] ", question)
-	yes := slices.Contains([]byte("yY"), readKey(tty))
+	k := readKey(tty)
+	yes := k == 'y' || k == 'Y'
 	fmt.Fprintln(tty)
 	return yes
 }

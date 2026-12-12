@@ -45,7 +45,7 @@ func (a *app) removable(wtPath string) error {
 	if !inLayout(resolved, root) {
 		return failf("not a worktree under %s: %s", root, wtPath)
 	}
-	if cwd := a.resolve(a.env.Dir); cwd == resolved || strings.HasPrefix(cwd, resolved+"/") {
+	if within(a.resolve(a.env.Dir), resolved) {
 		return failf("cannot remove the worktree you are standing in: %s", wtPath)
 	}
 	if !a.isDir(wtPath) {
@@ -113,8 +113,7 @@ func (a *app) plan(wtPath string) (rmPlan, error) {
 		if dir == "" {
 			return false
 		}
-		r := a.resolve(dir)
-		return r == wtPath || strings.HasPrefix(r, wtPath+"/")
+		return within(a.resolve(dir), wtPath)
 	}
 	for _, w := range a.ws {
 		panes, err := a.workspacePanes(w.ID)
@@ -193,7 +192,7 @@ func (a *app) rmOne(wtPath string, force bool) error {
 	}
 
 	if p.carrier != "" {
-		if err := herdrRefused(a.env.Herdr.RemoveWorktree(p.carrier, force)); err != nil {
+		if err := a.herdrDid(a.env.Herdr.RemoveWorktree(p.carrier, force)); err != nil {
 			return err
 		}
 	} else {
@@ -207,18 +206,12 @@ func (a *app) rmOne(wtPath string, force bool) error {
 	}
 	_ = os.Remove(filepath.Dir(wtPath))
 
-	var errs []error
-	for _, ws := range p.close {
-		if err := herdrRefused(a.env.Herdr.CloseWorkspace(ws)); err != nil {
-			a.report(err)
-			errs = append(errs, errSilent)
-		}
-	}
+	closeErr := a.closeAll(p.close)
 	for _, pane := range p.stranded {
 		a.warnf("%s is left in the removed %s", pane, wtPath)
 	}
 	a.dropBranch(main, branch)
-	return errors.Join(errs...)
+	return closeErr
 }
 
 // rm attempts every target, and fails with the last refusal's status.
@@ -279,15 +272,16 @@ func (a *app) cmdClose(ids []string) error {
 	if err := a.requireHerdr(); err != nil {
 		return err
 	}
-	failed := false
+	return a.closeAll(ids)
+}
+
+// closeAll attempts every workspace and reports each refusal.
+func (a *app) closeAll(ids []string) error {
+	var err error
 	for _, id := range ids {
-		if err := herdrRefused(a.env.Herdr.CloseWorkspace(id)); err != nil {
-			a.report(err)
-			failed = true
+		if a.report(a.herdrDid(a.env.Herdr.CloseWorkspace(id))) != 0 {
+			err = errSilent
 		}
 	}
-	if failed {
-		return errSilent
-	}
-	return nil
+	return err
 }

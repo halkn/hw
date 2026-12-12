@@ -2,7 +2,10 @@ package cli
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
+
+	"github.com/halkn/hw/internal/forge"
 )
 
 // A row is what a picker shows and the argument hw takes for it. The rows
@@ -21,15 +24,15 @@ type row struct {
 // ones, then those only origin has, each most recent first. lstrip rather
 // than short, which turns into heads/<name> when a tag shares the name.
 func (a *app) branchRows() ([]row, error) {
-	main, err := a.mainCheckout(".")
+	wts, err := a.worktrees(".")
 	if err != nil {
 		return nil, err
 	}
+	main := wts[0].path
 	held := map[string]bool{}
-	porcelain, _ := a.gitOut(main, "worktree", "list", "--porcelain")
-	for line := range strings.SplitSeq(porcelain, "\n") {
-		if b, ok := strings.CutPrefix(line, "branch refs/heads/"); ok {
-			held[b] = true
+	for _, w := range wts {
+		if w.branch != "" {
+			held[w.branch] = true
 		}
 	}
 	refs := func(lstrip, prefix string) []string {
@@ -66,30 +69,27 @@ func (a *app) prRows() ([]row, error) {
 	if err != nil {
 		return nil, err
 	}
-	var rows []row
+	// GitHub numbers a pull request #n, Azure DevOps !n.
+	var installed bool
+	var list func(string) ([]forge.PR, error)
+	var tool, mark string
 	switch host {
 	case "github":
-		if !a.env.GitHub.Installed() {
-			return nil, failf("gh is not installed")
-		}
-		prs, err := a.env.GitHub.PRs(a.env.Dir)
-		if err != nil {
-			return nil, err
-		}
-		for _, p := range prs {
-			rows = append(rows, row{display: fmt.Sprintf("#%d  %s  (%s)", p.Number, p.Title, p.Author), arg: fmt.Sprint(p.Number)})
-		}
+		installed, list, tool, mark = a.env.GitHub.Installed(), a.env.GitHub.PRs, "gh", "#"
 	case "azure":
-		if !a.env.Azure.Installed() {
-			return nil, failf("az is not installed")
-		}
-		prs, err := a.env.Azure.PRs(a.env.Dir)
-		if err != nil {
-			return nil, err
-		}
-		for _, p := range prs {
-			rows = append(rows, row{display: fmt.Sprintf("!%d  %s  (%s)", p.Number, p.Title, p.Author), arg: fmt.Sprint(p.Number)})
-		}
+		installed, list, tool, mark = a.env.Azure.Installed(), a.env.Azure.PRs, "az", "!"
+	}
+	if !installed {
+		return nil, failf("%s is not installed", tool)
+	}
+	prs, err := list(a.env.Dir)
+	if err != nil {
+		return nil, err
+	}
+	rows := make([]row, len(prs))
+	for i, p := range prs {
+		n := strconv.Itoa(p.Number)
+		rows[i] = row{display: fmt.Sprintf("%s%s  %s  (%s)", mark, n, p.Title, p.Author), arg: n}
 	}
 	return rows, nil
 }
@@ -146,21 +146,16 @@ func (a *app) spaceRows() ([]row, error) {
 	return rows, nil
 }
 
-func (a *app) cmdBranches() error {
-	rows, err := a.branchRows()
+func (a *app) printRows(rows []row, err error) error {
 	for _, r := range rows {
 		fmt.Fprintf(a.env.Stdout, "%s\t%s\n", r.display, r.arg)
 	}
 	return err
 }
 
-func (a *app) cmdPRs() error {
-	rows, err := a.prRows()
-	for _, r := range rows {
-		fmt.Fprintf(a.env.Stdout, "%s\t%s\n", r.display, r.arg)
-	}
-	return err
-}
+func (a *app) cmdBranches() error { return a.printRows(a.branchRows()) }
+
+func (a *app) cmdPRs() error { return a.printRows(a.prRows()) }
 
 func (a *app) cmdSpaces() error {
 	rows, err := a.spaceRows()

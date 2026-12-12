@@ -45,27 +45,45 @@ func (a *app) hasRef(dir, ref string) bool {
 	return a.gitOK(dir, "show-ref", "--verify", "--quiet", ref)
 }
 
-// mainCheckout is the checkout every worktree of the repository hangs off.
-// `git worktree list` always names it first, whichever worktree git is asked
-// from.
-func (a *app) mainCheckout(dir string) (string, error) {
+type worktree struct {
+	path string
+	// branch is the name under refs/heads/, empty for a detached HEAD.
+	branch string
+}
+
+// worktrees is every worktree of the repository at dir. `git worktree list`
+// always names the main checkout first, whichever worktree git is asked from.
+func (a *app) worktrees(dir string) ([]worktree, error) {
 	out, err := a.gitOut(dir, "worktree", "list", "--porcelain")
-	if err != nil {
-		return "", failf("not inside a git repository")
+	if err != nil || out == "" {
+		return nil, failf("not inside a git repository")
 	}
-	first, _, _ := strings.Cut(out, "\n")
-	return strings.TrimPrefix(first, "worktree "), nil
+	var wts []worktree
+	for line := range strings.SplitSeq(out, "\n") {
+		if p, ok := strings.CutPrefix(line, "worktree "); ok {
+			wts = append(wts, worktree{path: p})
+		} else if b, ok := strings.CutPrefix(line, "branch refs/heads/"); ok && len(wts) > 0 {
+			wts[len(wts)-1].branch = b
+		}
+	}
+	return wts, nil
+}
+
+// mainCheckout is the checkout every worktree of the repository hangs off.
+func (a *app) mainCheckout(dir string) (string, error) {
+	wts, err := a.worktrees(dir)
+	if err != nil {
+		return "", err
+	}
+	return wts[0].path, nil
 }
 
 // checkedOut is the worktree, wherever it is, that has the branch checked out.
 func (a *app) checkedOut(main, branch string) (string, bool) {
-	out, _ := a.gitOut(main, "worktree", "list", "--porcelain")
-	at := ""
-	for line := range strings.SplitSeq(out, "\n") {
-		if p, ok := strings.CutPrefix(line, "worktree "); ok {
-			at = p
-		} else if line == "branch refs/heads/"+branch {
-			return at, true
+	wts, _ := a.worktrees(main)
+	for _, w := range wts {
+		if w.branch == branch {
+			return w.path, true
 		}
 	}
 	return "", false

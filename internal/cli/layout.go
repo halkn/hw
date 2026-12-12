@@ -63,6 +63,11 @@ func (a *app) worktreePath(main, branch string) string {
 		strings.ReplaceAll(branch, "/", "-")
 }
 
+// within is whether p is dir or below it, both already resolved.
+func within(p, dir string) bool {
+	return p == dir || strings.HasPrefix(p, dir+"/")
+}
+
 // inLayout is whether p is exactly <owner>/<repo>/<branch> under root, both
 // already resolved.
 func inLayout(p, root string) bool {

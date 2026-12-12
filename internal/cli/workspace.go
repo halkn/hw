@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/halkn/hw/internal/herdr"
 )
@@ -56,12 +57,14 @@ func (a *app) workspacePanes(ws string) ([]herdr.Pane, error) {
 	return p, nil
 }
 
-// herdrRefused is herdr's refusal as hw reports it.
-func herdrRefused(err error) error {
+// herdrDid takes the outcome of an action on herdr: what was read from herdr
+// may no longer hold, and a refusal is reported in herdr's words.
+func (a *app) herdrDid(err error) error {
+	a.forget()
 	if err == nil {
 		return nil
 	}
-	return failf("%v", err)
+	return fmt.Errorf("hw: %w", err)
 }
 
 // open gives a clone a workspace of its own, focused when one is already open
@@ -78,12 +81,12 @@ func (a *app) open(dir string) error {
 		return err
 	}
 	if a.resolve(main) != dir {
-		return herdrRefused(a.env.Herdr.OpenWorktree(main, dir))
+		return a.herdrDid(a.env.Herdr.OpenWorktree(main, dir))
 	}
 	for _, w := range ws {
 		if w.Path != "" && a.resolve(w.Path) == dir {
-			return herdrRefused(a.env.Herdr.FocusWorkspace(w.ID))
+			return a.herdrDid(a.env.Herdr.FocusWorkspace(w.ID))
 		}
 	}
-	return herdrRefused(a.env.Herdr.CreateWorkspace(dir))
+	return a.herdrDid(a.env.Herdr.CreateWorkspace(dir))
 }
