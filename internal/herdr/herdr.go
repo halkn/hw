@@ -192,16 +192,6 @@ func (c Client) FocusWorkspace(id string) error {
 	return c.do("workspace", "focus", id)
 }
 
-// RemoveWorktree closes only the workspace that carries the checkout, and
-// removes it regardless of what runs in its panes.
-func (c Client) RemoveWorktree(workspace string, force bool) error {
-	args := []string{"worktree", "remove", "--workspace", workspace}
-	if force {
-		args = append(args, "--force")
-	}
-	return c.do(args...)
-}
-
 func (c Client) CloseWorkspace(id string) error {
 	return c.do("workspace", "close", id)
 }

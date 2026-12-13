@@ -13,13 +13,13 @@ import (
 
 	"github.com/halkn/hw/internal/forge"
 	"github.com/halkn/hw/internal/herdr"
+	"github.com/halkn/hw/internal/worktree"
 )
 
 // fakeHerdr answers from its fields and logs every action as the herdr
 // command line it stands for. fail names the calls that fail:
 // workspace-list, panes-<ws>, close-<ws>, focus-<ws>. busy maps a pane to what
-// it runs, "-" for a process herdr cannot name. RemoveWorktree removes with
-// git, as herdr does.
+// it runs, "-" for a process herdr cannot name.
 type fakeHerdr struct {
 	missing bool
 	ws      []herdr.Workspace
@@ -79,27 +79,6 @@ func (h *fakeHerdr) FocusWorkspace(id string) error {
 	return nil
 }
 
-func (h *fakeHerdr) RemoveWorktree(ws string, force bool) error {
-	args := []string{"worktree", "remove", "--workspace", ws}
-	if force {
-		args = append(args, "--force")
-	}
-	h.record(args...)
-	for _, w := range h.ws {
-		if w.ID != ws {
-			continue
-		}
-		gitArgs := []string{"-C", w.Path, "worktree", "remove"}
-		if force {
-			gitArgs = append(gitArgs, "--force")
-		}
-		if exec.Command("git", append(gitArgs, "--", w.Path)...).Run() != nil {
-			return errors.New("contains modified or untracked files")
-		}
-	}
-	return nil
-}
-
 func (h *fakeHerdr) CloseWorkspace(id string) error {
 	h.record("workspace", "close", id)
 	if h.fail["close-"+id] {
@@ -114,30 +93,18 @@ func (h *fakeHerdr) loggedPrefix(prefix string) bool {
 	return slices.ContainsFunc(h.log, func(l string) bool { return strings.HasPrefix(l, prefix) })
 }
 
-// fakeGitHub checks a pull request out the way gh does: a worktree on a new
-// branch named after its head, or after local when set (a fork's head).
 type fakeGitHub struct {
 	missing bool
-	head    string
-	local   string
+	head    forge.Head
 	prs     []forge.PR
 	log     []string
 }
 
 func (g *fakeGitHub) Installed() bool { return !g.missing }
 
-func (g *fakeGitHub) PRHead(_, number string) (string, error) {
+func (g *fakeGitHub) PRHead(_, number string) (forge.Head, error) {
 	g.log = append(g.log, "pr view "+number)
 	return g.head, nil
-}
-
-func (g *fakeGitHub) PRCheckout(dir, number, path string) error {
-	g.log = append(g.log, "pr checkout "+number+" --worktree "+path)
-	branch := g.local
-	if branch == "" {
-		branch = g.head
-	}
-	return exec.Command("git", "-C", dir, "worktree", "add", "-q", "-b", branch, "--", path).Run()
 }
 
 func (g *fakeGitHub) PRs(string) ([]forge.PR, error) { return g.prs, nil }
@@ -181,7 +148,6 @@ type fixture struct {
 	home    string
 	origin  string
 	main    string
-	root    string
 	wt      string
 	env     map[string]string
 	herdr   *fakeHerdr
@@ -197,21 +163,21 @@ type result struct {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	scratch := resolveAbs(t.TempDir())
+	scratch := worktree.Resolve(t.TempDir())
+	main := scratch + "/repos/github.com/owner/proj"
 	f := &fixture{
 		t:       t,
 		scratch: scratch,
 		home:    scratch + "/home",
 		origin:  scratch + "/origin.git",
-		main:    scratch + "/repos/github.com/owner/proj",
-		root:    scratch + "/wt",
-		wt:      scratch + "/wt/owner/proj",
+		main:    main,
+		wt:      main + "/.wt",
 		herdr:   &fakeHerdr{panes: map[string][]herdr.Pane{}, busy: map[string]string{}, fail: map[string]bool{}},
 		gh:      &fakeGitHub{},
 		az:      &fakeAzure{},
 		rpo:     &fakeRpo{},
 	}
-	f.env = map[string]string{"WT_ROOT": f.root}
+	f.env = map[string]string{}
 	if err := os.MkdirAll(f.home, 0o755); err != nil {
 		t.Fatal(err)
 	}

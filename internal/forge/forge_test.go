@@ -12,25 +12,29 @@ import (
 
 func TestGitHub(t *testing.T) {
 	log := testutil.Stub(t, map[string]string{"gh": `case "$2" in
-  view) echo pr-head ;;
+  view) case "$3" in
+          8) echo '{"headRefName":"main","isCrossRepository":true}' ;;
+          *) echo '{"headRefName":"pr-head","isCrossRepository":false}' ;;
+        esac ;;
   list) echo '[{"number":3,"title":"fix it","author":{"login":"someone"}}]' ;;
 esac`})
 	g := GitHub{Stderr: io.Discard}
 	head, err := g.PRHead(t.TempDir(), "7")
-	if err != nil || head != "pr-head" {
-		t.Errorf("PRHead = %q, %v", head, err)
+	if err != nil || head != (Head{Branch: "pr-head"}) {
+		t.Errorf("PRHead = %+v, %v", head, err)
+	}
+	head, err = g.PRHead(t.TempDir(), "8")
+	if err != nil || head != (Head{Branch: "main", Fork: true}) {
+		t.Errorf("fork PRHead = %+v, %v", head, err)
 	}
 	prs, err := g.PRs(t.TempDir())
 	if err != nil || !slices.Equal(prs, []PR{{Number: 3, Title: "fix it", Author: "someone"}}) {
 		t.Errorf("PRs = %+v, %v", prs, err)
 	}
-	if err := g.PRCheckout(t.TempDir(), "7", "/w/o/r/pr-head"); err != nil {
-		t.Fatal(err)
-	}
 	want := []string{
-		"gh pr view 7 --json headRefName --jq .headRefName",
+		"gh pr view 7 --json headRefName,isCrossRepository",
+		"gh pr view 8 --json headRefName,isCrossRepository",
 		"gh pr list --limit 100 --json number,title,author",
-		"gh pr checkout 7 --worktree /w/o/r/pr-head",
 	}
 	if calls := testutil.Calls(t, log); !slices.Equal(calls, want) {
 		t.Errorf("calls = %q", calls)

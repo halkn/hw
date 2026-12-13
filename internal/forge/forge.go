@@ -39,18 +39,25 @@ type GitHub struct{ Stderr io.Writer }
 
 func (GitHub) Installed() bool { return installed("gh") }
 
-// PRHead is the head branch's name, as `gh pr checkout` names the local
-// branch it makes.
-func (g GitHub) PRHead(dir, number string) (string, error) {
-	return output(g.Stderr, dir, "gh", "pr", "view", number, "--json", "headRefName", "--jq", ".headRefName")
+// Head is a pull request's head branch, which is on origin unless Fork.
+type Head struct {
+	Branch string
+	Fork   bool
 }
 
-// PRCheckout is the only way that gets a fork's head right; gh adds the
-// worktree at path and names its branch.
-func (g GitHub) PRCheckout(dir, number, path string) error {
-	cmd := exec.Command("gh", "pr", "checkout", number, "--worktree", path)
-	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, g.Stderr, g.Stderr
-	return cmd.Run()
+func (g GitHub) PRHead(dir, number string) (Head, error) {
+	out, err := output(g.Stderr, dir, "gh", "pr", "view", number, "--json", "headRefName,isCrossRepository")
+	if err != nil {
+		return Head{}, err
+	}
+	var h struct {
+		Branch string `json:"headRefName"`
+		Fork   bool   `json:"isCrossRepository"`
+	}
+	if err := decode("gh pr view", out, &h); err != nil {
+		return Head{}, err
+	}
+	return Head(h), nil
 }
 
 func (g GitHub) PRs(dir string) ([]PR, error) {

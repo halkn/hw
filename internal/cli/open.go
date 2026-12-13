@@ -3,118 +3,88 @@ package cli
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/halkn/hw/internal/worktree"
 )
 
-// The + refspec takes the branch even when origin's history rewrote it.
-func (a *app) fetch(main, branch string) bool {
-	return a.gitOK(main, "fetch", "-q", "origin", "+refs/heads/"+branch+":refs/remotes/origin/"+branch)
+func (a *app) resolve(p string) string {
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(a.env.Dir, p)
+	}
+	return worktree.Resolve(p)
 }
 
-// gh names a fork's head qualified by its owner.
-func (a *app) reuse(wtPath, branch string, qualified bool) error {
-	held, _ := a.gitOut(wtPath, "symbolic-ref", "--short", "-q", "HEAD")
-	if held == branch || (qualified && strings.HasSuffix(held, "/"+branch)) {
+func (a *app) isDir(p string) bool {
+	fi, err := os.Stat(a.resolve(p))
+	return err == nil && fi.IsDir()
+}
+
+func (a *app) repoHere() (*worktree.Repo, error) {
+	return worktree.Open(a.env.Dir, a.env.Stderr)
+}
+
+// atPath is the worktree a target names as a path, of whichever repository.
+func (a *app) atPath(target string) (*worktree.Repo, string, bool) {
+	if !a.isDir(target) {
+		return nil, "", false
+	}
+	p := a.resolve(target)
+	repo, ok := worktree.At(p, a.env.Dir, a.env.Stderr)
+	return repo, p, ok
+}
+
+func (a *app) switchTo(target, start string) error {
+	if repo, p, ok := a.atPath(target); ok {
+		if start != "" {
+			return failf("%s is a worktree already, so <start-point> cannot apply", p)
+		}
+		return a.show(repo.Main, p)
+	}
+	repo, err := a.repoHere()
+	if err != nil {
+		return err
+	}
+	p, err := repo.Switch(target, start)
+	if err != nil {
+		return err
+	}
+	return a.show(repo.Main, p)
+}
+
+// show prints the path, the boundary between git's side and herdr's, and
+// opens it when inside herdr.
+func (a *app) show(main, p string) error {
+	fmt.Fprintln(a.env.Stdout, p)
+	if !a.insideHerdr() {
 		return nil
 	}
-	if held == "" {
-		held = "a detached HEAD"
-	}
-	return failf("%s holds %s, not %s", wtPath, held, branch)
-}
-
-func (a *app) warnf(format string, args ...any) {
-	fmt.Fprintf(a.env.Stderr, "hw: "+format+"\n", args...)
-}
-
-func (a *app) fastForwardToOrigin(main, branch, at string) {
-	local, remote := "refs/heads/"+branch, "refs/remotes/origin/"+branch
-	if !a.gitOK(main, "merge-base", "--is-ancestor", local, remote) {
-		if !a.gitOK(main, "merge-base", "--is-ancestor", remote, local) {
-			a.warnf("%s has diverged from origin; left at its own tip", branch)
-		}
-		return
-	}
-	if at != "" {
-		if a.gitLoud(at, "merge", "--ff-only", "-q", remote) != nil {
-			a.warnf("could not bring %s up to origin/%s; left at its own tip", at, branch)
-		}
-		return
-	}
-	_ = a.gitLoud(main, "branch", "-f", "-q", "--", branch, remote)
-}
-
-// herdr's own `worktree create` forks from HEAD, even for a branch that exists
-// only on origin.
-func (a *app) add(main, branch, base string, fromOrigin bool) (string, error) {
-	var start string
-	var err error
-	if base != "" {
-		start, err = a.gitOut(".", "rev-parse", "-q", "--verify", base+"^{commit}")
-		if err != nil {
-			return "", failf("no such commit: %s", base)
-		}
-	} else if start, err = a.gitOut(".", "rev-parse", "HEAD"); err != nil {
-		return "", failf("no commit to start %s from", branch)
-	}
-	if fromOrigin && !a.fetch(main, branch) {
-		return "", failf("could not fetch %s from origin", branch)
-	}
-
-	if at, ok := a.checkedOut(main, branch); ok {
-		if base != "" {
-			return "", failf("%s is already checked out at %s, so <base> cannot apply", branch, at)
-		}
-		if fromOrigin {
-			a.fastForwardToOrigin(main, branch, at)
-		}
-		return at, nil
-	}
-
-	wtPath := a.worktreePath(main, branch)
-	switch {
-	case a.isDir(wtPath):
-		if err := a.reuse(wtPath, branch, false); err != nil {
-			return "", err
-		}
-		return "", failf("%s is not a worktree of %s", wtPath, branch)
-	case base != "":
-		err = a.gitLoud(main, "worktree", "add", "-b", branch, wtPath, start)
-	case a.hasRef(main, "refs/heads/"+branch):
-		if fromOrigin {
-			a.fastForwardToOrigin(main, branch, "")
-		}
-		err = a.gitLoud(main, "worktree", "add", wtPath, branch)
-	default:
-		if !fromOrigin && !a.fetch(main, branch) {
-			a.warnf("could not fetch %s from origin; using what is known of it", branch)
-		}
-		if a.hasRef(main, "refs/remotes/origin/"+branch) {
-			err = a.gitLoud(main, "worktree", "add", "--track", "-b", branch, wtPath, "origin/"+branch)
-		} else {
-			err = a.gitLoud(main, "worktree", "add", "-b", branch, wtPath, start)
-		}
-	}
-	if err != nil {
-		return "", errSilent
-	}
-	return wtPath, nil
-}
-
-func (a *app) cmdRepo(args []string) error {
-	if len(args) == 0 {
-		if tty := a.terminal(); tty != nil {
-			return a.pickRepo(tty)
-		}
-	}
-	if len(args) == 0 || args[0] == "" {
-		return usageError("hw repo <spec|path>")
-	}
-	spec := args[0]
 	if err := a.requireHerdr(); err != nil {
 		return err
 	}
+	return a.open(main, p)
+}
+
+// herdr's `worktree open` focuses a workspace already open on the worktree.
+func (a *app) open(main, p string) error {
+	if p != main {
+		return a.afterHerdrAction(a.env.Herdr.OpenWorktree(main, p))
+	}
+	ws, err := a.workspaces()
+	if err != nil {
+		return err
+	}
+	for _, w := range ws {
+		if w.Path != "" && a.resolve(w.Path) == p {
+			return a.afterHerdrAction(a.env.Herdr.FocusWorkspace(w.ID))
+		}
+	}
+	return a.afterHerdrAction(a.env.Herdr.CreateWorkspace(p))
+}
+
+func (a *app) repo(spec string) error {
 	dir := spec
 	if _, err := os.Stat(filepath.Join(a.resolve(spec), ".git")); err != nil {
 		if !a.env.Rpo.Installed() {
@@ -124,111 +94,97 @@ func (a *app) cmdRepo(args []string) error {
 			return err
 		}
 	}
-	return a.open(dir)
-}
-
-func (a *app) cmdBranch(args []string) error {
-	if len(args) == 0 {
-		if tty := a.terminal(); tty != nil {
-			return a.pickBranch(tty)
-		}
-	}
-	if len(args) == 0 || args[0] == "" {
-		return usageError("hw branch <name> [<base>]")
-	}
-	branch, base := args[0], ""
-	if len(args) > 1 {
-		base = args[1]
-	}
-	if err := a.requireHerdr(); err != nil {
-		return err
-	}
-	main, err := a.mainCheckout(".")
+	repo, err := worktree.Open(a.resolve(dir), a.env.Stderr)
 	if err != nil {
 		return err
 	}
-	wtPath, err := a.add(main, branch, base, false)
-	if err != nil {
-		return err
-	}
-	return a.open(wtPath)
+	return a.show(repo.Main, a.resolve(dir))
 }
 
-// `gh pr checkout` qualifies the local branch by owner when a fork's head is
-// its default branch.
-func (a *app) cmdPR(args []string) error {
-	if len(args) == 0 {
-		if tty := a.terminal(); tty != nil {
-			return a.pickPR(tty)
-		}
-	}
-	number := ""
-	if len(args) > 0 {
-		number = strings.TrimPrefix(args[0], "#")
-	}
+// Only a pull request from origin's own branches is taken, so that its head
+// is tracked from origin like any other branch.
+func (a *app) pr(number string) error {
 	if number == "" {
-		return usageError("hw pr <number>")
+		return a.usageError()
 	}
-	if err := a.requireHerdr(); err != nil {
-		return err
-	}
-	main, err := a.mainCheckout(".")
+	repo, err := a.repoHere()
 	if err != nil {
 		return err
 	}
-	host, err := a.host()
+	host, err := a.host(repo.Main)
 	if err != nil {
 		return err
 	}
-	var wtPath string
+	var branch string
 	switch host {
 	case "github":
-		if wtPath, err = a.checkoutGitHub(main, number); err != nil {
+		if !a.env.GitHub.Installed() {
+			return failf("gh is not installed")
+		}
+		head, err := a.env.GitHub.PRHead(a.env.Dir, number)
+		if err != nil {
 			return err
+		}
+		if head.Fork {
+			return failf("#%s comes from a fork, which hw does not take", number)
+		}
+		if branch = head.Branch; branch == "" {
+			return failf("could not resolve the head branch of #%s", number)
 		}
 	case "azure":
 		if !a.env.Azure.Installed() {
 			return failf("az is not installed")
 		}
-		branch, err := a.env.Azure.PRSource(a.env.Dir, number)
+		src, err := a.env.Azure.PRSource(a.env.Dir, number)
 		if err != nil {
 			return err
 		}
-		branch = strings.TrimPrefix(branch, "refs/heads/")
-		if branch == "" {
+		if branch = strings.TrimPrefix(src, "refs/heads/"); branch == "" {
 			return failf("could not resolve the source branch of !%s", number)
 		}
-		if wtPath, err = a.add(main, branch, "", true); err != nil {
-			return err
-		}
 	}
-	return a.open(wtPath)
+	p, err := repo.Track(branch)
+	if err != nil {
+		return err
+	}
+	return a.show(repo.Main, p)
 }
 
-func (a *app) checkoutGitHub(main, number string) (string, error) {
-	if !a.env.GitHub.Installed() {
-		return "", failf("gh is not installed")
-	}
-	branch, err := a.env.GitHub.PRHead(a.env.Dir, number)
+// origin's URL is read as configured, before any insteadOf rewrites it.
+func (a *app) host(main string) (string, error) {
+	out, err := exec.Command("git", "-C", main, "config", "--get", "remote.origin.url").Output()
 	if err != nil {
-		return "", err
+		return "", failf("this repository has no origin")
 	}
-	if branch == "" {
-		return "", failf("could not resolve the head branch of #%s", number)
+	url := strings.TrimSpace(string(out))
+	has := func(s string) bool { return strings.Contains(url, s+":") || strings.Contains(url, s+"/") }
+	switch {
+	case has("github.com"):
+		return "github", nil
+	case has("dev.azure.com"), has(".visualstudio.com"):
+		return "azure", nil
 	}
-	if at, ok := a.checkedOut(main, branch); ok {
-		return at, nil
+	return "", failf("origin is neither GitHub nor Azure DevOps: %s", url)
+}
+
+func (a *app) list() error {
+	repo, err := a.repoHere()
+	if err != nil {
+		return err
 	}
-	wtPath := a.worktreePath(main, branch)
-	if a.isDir(wtPath) {
-		return wtPath, a.reuse(wtPath, branch, true)
+	wts, err := repo.Worktrees()
+	if err != nil {
+		return err
 	}
-	if err := a.env.GitHub.PRCheckout(a.env.Dir, number, wtPath); err != nil {
-		if a.isDir(wtPath) {
-			_ = a.gitLoud(main, "worktree", "remove", "--force", "--", wtPath)
-		}
-		_ = os.Remove(filepath.Dir(wtPath))
-		return "", errSilent
+	for _, w := range wts {
+		fmt.Fprintf(a.env.Stdout, "%s\t%s\n", w.Path, branchOrCommit(w))
 	}
-	return wtPath, nil
+	return nil
+}
+
+func branchOrCommit(w worktree.Worktree) string {
+	if w.Branch != "" {
+		return w.Branch
+	}
+	return w.Head[:min(7, len(w.Head))]
 }

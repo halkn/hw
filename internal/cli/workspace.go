@@ -3,9 +3,16 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/halkn/hw/internal/herdr"
 )
+
+// herdr marks its panes with HERDR_ENV, and a custom command it runs with
+// HERDR_ACTIVE_WORKSPACE_ID, which is what a popup is given.
+func (a *app) insideHerdr() bool {
+	return a.env.Getenv("HERDR_ENV") == "1" || a.env.Getenv("HERDR_ACTIVE_WORKSPACE_ID") != ""
+}
 
 func (a *app) requireHerdr() error {
 	if !a.env.Herdr.Installed() {
@@ -57,30 +64,13 @@ func (a *app) workspacePanes(ws string) ([]herdr.Pane, error) {
 
 func (a *app) afterHerdrAction(err error) error {
 	a.forget()
-	if err == nil {
-		return nil
-	}
-	return fmt.Errorf("hw: %w", err)
+	return err
 }
 
-// herdr's `worktree open` focuses a workspace already open on the worktree.
-func (a *app) open(dir string) error {
-	dir = a.resolve(dir)
-	main, err := a.mainCheckout(dir)
-	if err != nil {
-		return err
-	}
-	ws, err := a.workspaces()
-	if err != nil {
-		return err
-	}
-	if a.resolve(main) != dir {
-		return a.afterHerdrAction(a.env.Herdr.OpenWorktree(main, dir))
-	}
-	for _, w := range ws {
-		if w.Path != "" && a.resolve(w.Path) == dir {
-			return a.afterHerdrAction(a.env.Herdr.FocusWorkspace(w.ID))
-		}
-	}
-	return a.afterHerdrAction(a.env.Herdr.CreateWorkspace(dir))
+func (a *app) warnf(format string, args ...any) {
+	fmt.Fprintf(a.env.Stderr, "hw: "+format+"\n", args...)
+}
+
+func within(p, dir string) bool {
+	return p == dir || strings.HasPrefix(p, dir+"/")
 }

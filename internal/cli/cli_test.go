@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bytes"
 	"io"
 	"os"
 	"slices"
@@ -12,182 +11,222 @@ import (
 	"github.com/halkn/hw/internal/herdr"
 )
 
-func TestRoot(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		env  map[string]string
-		want string
-	}{
-		{"set", map[string]string{"WT_ROOT": "/w/wt"}, "/w/wt"},
-		{"trailing slash", map[string]string{"WT_ROOT": "/w/wt/"}, "/w/wt"},
-		{"tilde", map[string]string{"WT_ROOT": "~/wt"}, "/home/u/wt"},
-		{"XDG_DATA_HOME", map[string]string{"XDG_DATA_HOME": "/data"}, "/data/worktrees"},
-		// herdr's own `[worktrees] directory` as dotfiles sets it.
-		{"unset", nil, "/home/u/.local/share/worktrees"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var out bytes.Buffer
-			code := Run(t.Context(), []string{"root"}, Env{
-				Stdout: &out, Stderr: &out, Home: "/home/u",
-				Getenv: func(k string) string { return tc.env[k] },
-			})
-			if code != 0 || out.String() != tc.want+"\n" {
-				t.Errorf("root = %q (exit %d), want %q", out.String(), code, tc.want)
-			}
-		})
+func lastLine(s string) string {
+	lines := strings.Split(strings.TrimSuffix(s, "\n"), "\n")
+	return lines[len(lines)-1]
+}
+
+func TestSwitchMakesTheWorktreeUnderWt(t *testing.T) {
+	f := newFixture(t)
+	r := f.mustRun("feat/x")
+	if got := lastLine(r.stdout); got != f.wt+"/feat/x" {
+		t.Errorf("last line of stdout = %q", got)
+	}
+	if got, _ := f.gitTry(f.wt+"/feat/x", "branch", "--show-current"); got != "feat/x" {
+		t.Errorf("branch = %q", got)
+	}
+
+	if got := lastLine(f.mustRun("feat/x").stdout); got != f.wt+"/feat/x" {
+		t.Errorf("second time = %q", got)
+	}
+	if n := len(strings.Split(f.git(f.main, "worktree", "list"), "\n")); n != 2 {
+		t.Errorf("%d worktrees, want the main checkout and feat/x", n)
+	}
+
+	if b, err := os.ReadFile(f.wt + "/.gitignore"); err != nil || string(b) != "*\n" {
+		t.Errorf(".wt/.gitignore = %q, %v", b, err)
+	}
+	if got := f.git(f.main, "status", "--porcelain", "--untracked-files=all"); got != "" {
+		t.Errorf("the main checkout sees %q", got)
+	}
+	if len(f.herdr.log) > 0 {
+		t.Errorf("herdr was called outside herdr: %q", f.herdr.log)
 	}
 }
 
-func TestBranchCreatesAndOpensWorktrees(t *testing.T) {
+func TestSwitchTakesTheLocalBranchThenOrigins(t *testing.T) {
 	f := newFixture(t)
 	f.git(f.main, "branch", "local-only")
 	f.remoteOnly("remote-only")
 
-	f.mustRun("branch", "feature/a")
-	if got, _ := f.gitTry(f.wt+"/feature-a", "branch", "--show-current"); got != "feature/a" {
-		t.Errorf("fresh branch: %q", got)
-	}
-	if !f.herdr.logged("worktree open --cwd " + f.main + " --path " + f.wt + "/feature-a --focus") {
-		t.Errorf("not opened with herdr worktree open: %q", f.herdr.log)
-	}
-
-	f.mustRun("branch", "local-only")
+	f.mustRun("local-only")
 	if got, _ := f.gitTry(f.wt+"/local-only", "branch", "--show-current"); got != "local-only" {
 		t.Errorf("local branch: %q", got)
 	}
-
-	f.mustRun("branch", "remote-only")
+	f.mustRun("remote-only")
 	if got, _ := f.gitTry(f.wt+"/remote-only", "rev-parse", "--abbrev-ref", "@{upstream}"); got != "origin/remote-only" {
 		t.Errorf("remote-only branch tracks %q", got)
 	}
+	if _, ok := f.gitTry(f.wt+"/new", "rev-parse"); ok {
+		t.Fatal("setup: new exists")
+	}
+	f.mustRun("new")
+	if got, want := f.git(f.wt+"/new", "rev-parse", "HEAD"), f.git(f.main, "rev-parse", "HEAD"); got != want {
+		t.Errorf("new starts at %s, want HEAD %s", got, want)
+	}
 }
 
-func TestBranchBase(t *testing.T) {
+func TestSwitchStartPoint(t *testing.T) {
 	f := newFixture(t)
-	f.mustRun("branch", "based", "main")
-	if got, _ := f.gitTry(f.wt+"/based", "rev-parse", "HEAD"); got != f.git(f.main, "rev-parse", "main") {
+	f.mustRun("based", "main")
+	if got := f.git(f.wt+"/based", "rev-parse", "HEAD"); got != f.git(f.main, "rev-parse", "main") {
 		t.Errorf("based on main: %s", got)
 	}
-	if f.run("branch", "main", "main").code == 0 {
-		t.Error("a base on a branch already there should fail")
+	if r := f.run("main", "main"); r.code == 0 {
+		t.Error("a start-point on a branch checked out already should fail")
 	}
-	if f.run("branch", "nowhere", "no-such-ref").code == 0 {
-		t.Error("an unknown base should fail")
+	if r := f.run("nowhere", "no-such-ref"); r.code == 0 || !strings.Contains(r.stderr, "no such commit: no-such-ref") {
+		t.Errorf("unknown start-point: exit %d, %q", r.code, r.stderr)
 	}
 
-	// A fresh branch and a base are both read in the checkout the caller
-	// stands in.
+	// HEAD and a start-point are read where the caller stands.
 	f.git(f.wt+"/based", "commit", "-q", "--allow-empty", "-m", "ahead")
 	ahead := f.git(f.wt+"/based", "rev-parse", "HEAD")
-	if r := f.runIn(f.wt+"/based", "branch", "from-here"); r.code != 0 {
+	if r := f.runIn(f.wt+"/based", "from-here"); r.code != 0 {
 		t.Fatal(r.stderr)
 	}
-	if r := f.runIn(f.wt+"/based", "branch", "spike", "HEAD"); r.code != 0 {
+	if r := f.runIn(f.wt+"/based", "spike", "HEAD"); r.code != 0 {
 		t.Fatal(r.stderr)
 	}
 	for _, b := range []string{"from-here", "spike"} {
-		if got, _ := f.gitTry(f.wt+"/"+b, "rev-parse", "HEAD"); got != ahead {
+		if got := f.git(f.wt+"/"+b, "rev-parse", "HEAD"); got != ahead {
 			t.Errorf("%s starts at %s, want %s", b, got, ahead)
 		}
 	}
 }
 
-func TestBranchReopens(t *testing.T) {
+func TestSwitchByPathAndByName(t *testing.T) {
 	f := newFixture(t)
-	f.mustRun("branch", "feature/a")
-	f.herdr.log = nil
-	f.mustRun("branch", "feature/a")
-	if !f.herdr.logged("worktree open --cwd " + f.main + " --path " + f.wt + "/feature-a --focus") {
-		t.Errorf("existing worktree not opened again: %q", f.herdr.log)
+	f.mustRun("feat/x")
+	// From outside any repository, a path is enough.
+	if r := f.runIn(f.scratch, f.wt+"/feat/x"); r.code != 0 || lastLine(r.stdout) != f.wt+"/feat/x" {
+		t.Errorf("by path: exit %d, %q, %q", r.code, r.stdout, r.stderr)
 	}
-	if r := f.run("branch", "feature-a"); r.code == 0 || !strings.Contains(r.stderr, "holds feature/a, not feature-a") {
-		t.Errorf("a directory holding another branch: exit %d, %q", r.code, r.stderr)
+	if r := f.runIn(f.wt+"/feat", "x"); r.code != 0 || lastLine(r.stdout) != f.wt+"/feat/x" {
+		t.Errorf("by relative path: exit %d, %q, %q", r.code, r.stdout, r.stderr)
 	}
-	if r := f.run("branch"); r.code == 0 || !strings.Contains(r.stderr, "usage: hw branch") {
-		t.Errorf("no name: exit %d, %q", r.code, r.stderr)
+	if r := f.run(f.wt+"/feat/x", "main"); r.code == 0 {
+		t.Error("a start-point with a worktree path should fail")
+	}
+
+	// A worktree named apart from its branch is found by its name under .wt.
+	f.git(f.main, "worktree", "add", "-q", "-b", "user/topic", f.wt+"/topic")
+	if got := lastLine(f.mustRun("topic").stdout); got != f.wt+"/topic" {
+		t.Errorf("by name = %q", got)
+	}
+	if got := lastLine(f.mustRun("user/topic").stdout); got != f.wt+"/topic" {
+		t.Errorf("by branch = %q", got)
+	}
+
+	// A branch checked out in the main checkout is opened there.
+	if got := lastLine(f.mustRun("main").stdout); got != f.main {
+		t.Errorf("main = %q", got)
 	}
 }
 
-func TestBranchCheckedOutInMainOpensTheClone(t *testing.T) {
+func TestSwitchRefuses(t *testing.T) {
 	f := newFixture(t)
-	f.mustRun("branch", "main")
-	if !f.herdr.logged("workspace create --cwd " + f.main + " --focus") {
-		t.Errorf("clone not opened: %q", f.herdr.log)
+	if r := f.run("bad..name"); r.code == 0 || !strings.Contains(r.stderr, "not a valid branch name: bad..name") {
+		t.Errorf("bad name: exit %d, %q", r.code, r.stderr)
 	}
-	if isDir(f.wt + "/main") {
-		t.Error("a worktree was added for the main checkout's branch")
+	f.write(f.wt+"/stray/file", "x\n")
+	if r := f.run("stray"); r.code == 0 || !strings.Contains(r.stderr, "in the way") {
+		t.Errorf("a directory in the way: exit %d, %q", r.code, r.stderr)
+	}
+	if r := f.runIn(f.scratch, "x"); r.code == 0 || r.stderr != "hw: not inside a git repository\n" {
+		t.Errorf("outside a repository: exit %d, %q", r.code, r.stderr)
+	}
+}
+
+func TestSwitchInsideHerdr(t *testing.T) {
+	f := newFixture(t)
+	f.env["HERDR_ENV"] = "1"
+	f.mustRun("feat/x")
+	if !slices.Equal(f.herdr.log, []string{"worktree open --cwd " + f.main + " --path " + f.wt + "/feat/x --focus"}) {
+		t.Errorf("herdr: %q", f.herdr.log)
 	}
 
-	// Already open, the clone's workspace is focused.
-	f.workspace(herdr.Workspace{ID: "w1", Number: 1, Label: "proj", Path: f.main})
 	f.herdr.log = nil
-	f.mustRun("branch", "main")
+	f.mustRun("main")
+	if !slices.Equal(f.herdr.log, []string{"workspace create --cwd " + f.main + " --focus"}) {
+		t.Errorf("main checkout: %q", f.herdr.log)
+	}
+	f.workspace(herdr.Workspace{ID: "w1", Number: 1, Path: f.main})
+	f.herdr.log = nil
+	f.mustRun("main")
 	if !slices.Equal(f.herdr.log, []string{"workspace focus w1"}) {
-		t.Errorf("open clone: %q", f.herdr.log)
+		t.Errorf("main checkout open already: %q", f.herdr.log)
+	}
+
+	// A popup is told by the workspace it ran over.
+	delete(f.env, "HERDR_ENV")
+	f.env["HERDR_ACTIVE_WORKSPACE_ID"] = "w1"
+	f.herdr.log = nil
+	f.mustRun("feat/x")
+	if !f.herdr.logged("worktree open --cwd " + f.main + " --path " + f.wt + "/feat/x --focus") {
+		t.Errorf("popup: %q", f.herdr.log)
+	}
+
+	f.herdr.missing = true
+	if r := f.run("feat/x"); r.code == 0 || r.stderr != "hw: herdr is not installed\n" {
+		t.Errorf("no herdr: exit %d, %q", r.code, r.stderr)
 	}
 }
 
-func TestBranchNeedsHerdr(t *testing.T) {
+func TestList(t *testing.T) {
 	f := newFixture(t)
-	f.herdr.missing = true
-	r := f.run("branch", "x")
-	if r.code == 0 || r.stderr != "hw: herdr is not installed\n" {
-		t.Errorf("exit %d, %q", r.code, r.stderr)
-	}
-	if isDir(f.wt + "/x") {
-		t.Error("a worktree was made that could not be opened")
+	f.mustRun("feat/x")
+	f.git(f.main, "worktree", "add", "-q", "--detach", f.wt+"/loose")
+	head := f.git(f.main, "rev-parse", "--short=7", "HEAD")
+	want := f.main + "\tmain\n" + f.wt + "/feat/x\tfeat/x\n" + f.wt + "/loose\t" + head + "\n"
+	if got := f.mustRun().stdout; got != want {
+		t.Errorf("list =\n%s\nwant\n%s", got, want)
 	}
 }
 
 func TestRepo(t *testing.T) {
 	f := newFixture(t)
-	f.mustRun("branch", "feature/a")
+	f.env["HERDR_ENV"] = "1"
+	f.mustRun("feat/x")
 	f.herdr.log = nil
-	f.mustRun("repo", f.wt+"/feature-a")
-	if !f.herdr.logged("worktree open --cwd " + f.main + " --path " + f.wt + "/feature-a --focus") {
+	f.mustRun("--repo", f.wt+"/feat/x")
+	if !f.herdr.logged("worktree open --cwd " + f.main + " --path " + f.wt + "/feat/x --focus") {
 		t.Errorf("worktree path not opened as a worktree: %q", f.herdr.log)
 	}
 
 	f.herdr.log = nil
 	f.rpo.clones = map[string]string{"owner/proj": f.main}
-	f.mustRun("repo", "owner/proj")
+	if r := f.mustRun("--repo", "owner/proj"); lastLine(r.stdout) != f.main {
+		t.Errorf("stdout = %q", r.stdout)
+	}
 	if !f.herdr.logged("workspace create --cwd " + f.main + " --focus") {
 		t.Errorf("spec not opened: %q", f.herdr.log)
 	}
 
-	// A clone already open is focused, and a refusal says why.
 	f.workspace(herdr.Workspace{ID: "w1", Number: 1, Path: f.main})
 	f.herdr.fail["focus-w1"] = true
-	if r := f.run("repo", f.main); r.code == 0 || r.stderr != "hw: no such workspace\n" {
+	if r := f.run("--repo", f.main); r.code == 0 || !strings.HasSuffix(r.stderr, "hw: no such workspace\n") {
 		t.Errorf("focus refused: exit %d, %q", r.code, r.stderr)
 	}
 }
 
 func TestPRGitHub(t *testing.T) {
 	f := newFixture(t)
-	f.gh.head = "pr-head"
-	f.mustRun("pr", "#7")
-	if got, _ := f.gitTry(f.wt+"/pr-head", "branch", "--show-current"); got != "pr-head" {
-		t.Errorf("branch %q", got)
+	f.remoteOnly("pr-head")
+	f.gh.head = forge.Head{Branch: "pr-head"}
+	if got := lastLine(f.mustRun("--pr", "#7").stdout); got != f.wt+"/pr-head" {
+		t.Errorf("stdout = %q", got)
 	}
-	if !slices.Contains(f.gh.log, "pr checkout 7 --worktree "+f.wt+"/pr-head") {
-		t.Errorf("gh: %q", f.gh.log)
-	}
-	if !f.herdr.logged("worktree open --cwd " + f.main + " --path " + f.wt + "/pr-head --focus") {
-		t.Errorf("herdr: %q", f.herdr.log)
+	if got, _ := f.gitTry(f.wt+"/pr-head", "rev-parse", "--abbrev-ref", "@{upstream}"); got != "origin/pr-head" {
+		t.Errorf("tracks %q", got)
 	}
 
-	// A fork's head, qualified by owner, is reopened in the same directory.
-	f.gh.head, f.gh.local = "topic", "someone/topic"
-	f.mustRun("pr", "8")
-	f.herdr.log = nil
-	f.mustRun("pr", "8")
-	if !f.herdr.logged("worktree open --cwd " + f.main + " --path " + f.wt + "/topic --focus") {
-		t.Errorf("fork head not reopened: %q", f.herdr.log)
+	f.gh.head = forge.Head{Branch: "main", Fork: true}
+	if r := f.run("--pr", "8"); r.code == 0 || !strings.Contains(r.stderr, "#8 comes from a fork") {
+		t.Errorf("fork: exit %d, %q", r.code, r.stderr)
 	}
-
-	f.gh.head = ""
-	if r := f.run("pr", "9"); r.code == 0 || !strings.Contains(r.stderr, "could not resolve the head branch of #9") {
+	f.gh.head = forge.Head{}
+	if r := f.run("--pr", "9"); r.code == 0 || !strings.Contains(r.stderr, "could not resolve the head branch of #9") {
 		t.Errorf("unresolved head: exit %d, %q", r.code, r.stderr)
 	}
 }
@@ -203,7 +242,7 @@ func TestPRAzure(t *testing.T) {
 		f.setOrigin(url)
 		f.az.log, f.gh.log = nil, nil
 		f.az.source = "refs/heads/az-topic"
-		f.mustRun("pr", "12")
+		f.mustRun("--pr", "12")
 		if !slices.Equal(f.az.log, []string{"pr show --id 12"}) || len(f.gh.log) > 0 {
 			t.Errorf("%s: az %q, gh %q", url, f.az.log, f.gh.log)
 		}
@@ -217,13 +256,13 @@ func TestPRAzure(t *testing.T) {
 	f.git(f.wt+"/az-topic", "commit", "-q", "--allow-empty", "-m", "pushed later")
 	f.git(f.wt+"/az-topic", "push", "-q", "origin", "az-topic")
 	f.git(f.wt+"/az-topic", "reset", "-q", "--hard", "HEAD~1")
-	f.mustRun("pr", "12")
+	f.mustRun("--pr", "12")
 	if got, want := f.git(f.wt+"/az-topic", "rev-parse", "HEAD"), f.git(f.main, "rev-parse", "refs/remotes/origin/az-topic"); got != want {
 		t.Errorf("reopened at %s, want %s", got, want)
 	}
 
 	f.az.source = "refs/heads/nowhere"
-	if r := f.run("pr", "13"); r.code == 0 || !strings.Contains(r.stderr, "could not fetch nowhere from origin") {
+	if r := f.run("--pr", "13"); r.code == 0 || !strings.Contains(r.stderr, "could not fetch nowhere from origin") {
 		t.Errorf("branch not on origin: exit %d, %q", r.code, r.stderr)
 	}
 	if isDir(f.wt + "/nowhere") {
@@ -234,239 +273,140 @@ func TestPRAzure(t *testing.T) {
 func TestPRToolMissing(t *testing.T) {
 	f := newFixture(t)
 	f.gh.missing, f.az.missing = true, true
-	if r := f.run("pr", "1"); !strings.Contains(r.stderr, "hw: gh is not installed") {
+	if r := f.run("--pr", "1"); !strings.Contains(r.stderr, "hw: gh is not installed") {
 		t.Errorf("without gh: %q", r.stderr)
 	}
 	f.setOrigin("https://dev.azure.com/org/proj/_git/proj")
-	if r := f.run("pr", "1"); !strings.Contains(r.stderr, "hw: az is not installed") {
+	if r := f.run("--pr", "1"); !strings.Contains(r.stderr, "hw: az is not installed") {
 		t.Errorf("without az: %q", r.stderr)
 	}
 	f.setOrigin("https://example.com/proj.git")
-	if r := f.run("pr", "1"); !strings.Contains(r.stderr, "origin is neither GitHub nor Azure DevOps") {
+	if r := f.run("--pr", "1"); !strings.Contains(r.stderr, "origin is neither GitHub nor Azure DevOps") {
 		t.Errorf("other host: %q", r.stderr)
 	}
 }
 
-func TestPRs(t *testing.T) {
+func TestRemoveRefusesWhatIsNotOurs(t *testing.T) {
 	f := newFixture(t)
-	f.gh.prs = []forge.PR{{Number: 3, Title: "fix it", Author: "someone"}}
-	f.az.prs = []forge.PR{{Number: 12, Title: "add a thing", Author: "Some One"}}
-	if got := f.mustRun("prs").stdout; got != "#3  fix it  (someone)\t3\n" {
-		t.Errorf("github: %q", got)
-	}
-	f.setOrigin("https://dev.azure.com/org/proj/_git/proj")
-	if got := f.mustRun("prs").stdout; got != "!12  add a thing  (Some One)\t12\n" {
-		t.Errorf("azure: %q", got)
-	}
-}
-
-func TestBranches(t *testing.T) {
-	f := newFixture(t)
-	f.mustRun("branch", "feature/a")
-	f.git(f.main, "branch", "spare")
-	// A tag of the same name must not turn the row into heads/spare.
-	f.git(f.main, "tag", "spare")
-	f.remoteOnly("solo")
-	f.git(f.main, "fetch", "-q", "origin")
-	lines := strings.Split(strings.TrimSuffix(f.mustRun("branches").stdout, "\n"), "\n")
-	if !strings.HasPrefix(lines[0], "worktree ") {
-		t.Errorf("worktrees first: %q", lines)
-	}
-	for _, want := range []string{"worktree feature/a\tfeature/a", "local    spare\tspare", "origin   solo\tsolo"} {
-		if !slices.Contains(lines, want) {
-			t.Errorf("missing %q in %q", want, lines)
-		}
-	}
-	if slices.ContainsFunc(lines, func(l string) bool { return strings.HasSuffix(l, "\tHEAD") }) {
-		t.Errorf("origin/HEAD listed: %q", lines)
-	}
-}
-
-func TestList(t *testing.T) {
-	f := newFixture(t)
-	f.mustRun("branch", "based")
-	f.mustRun("branch", "other")
-	want := "owner/proj based\t" + f.wt + "/based\nowner/proj other\t" + f.wt + "/other\n"
-	if got := f.mustRun("list").stdout; got != want {
-		t.Errorf("list = %q", got)
-	}
-	if got := f.runIn(f.scratch, "list").stdout; got != want {
-		t.Errorf("outside a repository = %q", got)
-	}
-	f.env["WT_ROOT"] = f.scratch + "/nowhere"
-	if got := f.mustRun("list").stdout; got != "" {
-		t.Errorf("empty root = %q", got)
-	}
-	// A root with a space in it is one path, not two words.
-	spaced := f.scratch + "/wt root"
-	f.git(f.scratch, "init", "-q", spaced+"/o/r/b")
-	f.env["WT_ROOT"] = spaced
-	if got := f.mustRun("list").stdout; got != "o/r main\t"+spaced+"/o/r/b\n" {
-		t.Errorf("spaced root = %q", got)
-	}
-}
-
-func TestSpaces(t *testing.T) {
-	f := newFixture(t)
-	f.mustRun("branch", "feature/a")
-	f.mustRun("branch", "based")
-	f.workspace(herdr.Workspace{ID: "w1", Number: 1, Label: "proj", Path: f.main, Focused: true})
-	f.workspace(herdr.Workspace{ID: "w2", Number: 2, Label: "feature-a", Path: f.wt + "/feature-a"})
-	f.workspace(herdr.Workspace{ID: "w3", Number: 3, Label: "dup"})
-	f.workspace(herdr.Workspace{ID: "w4", Number: 4, Label: "again", Path: f.wt + "/feature-a"})
-	f.workspace(herdr.Workspace{ID: "w5", Number: 5, Label: "~", Path: f.home + "/else"})
-	f.workspace(herdr.Workspace{ID: "w6", Number: 6, Label: "next", Path: f.home + "2/proj"})
-
-	// The open workspaces first, each worktree once, then every worktree
-	// under the root with none.
-	want := strings.Join([]string{
-		"[2] owner/proj feature/a\trm\t" + f.wt + "/feature-a\t" + f.wt + "/feature-a",
-		"[3] dup\tclose\tw3\t",
-		"[5] ~/else\tclose\tw5\t" + f.home + "/else",
-		"[6] " + f.home + "2/proj\tclose\tw6\t" + f.home + "2/proj",
-		"[-] owner/proj based\trm\t" + f.wt + "/based\t" + f.wt + "/based",
-	}, "\n") + "\n"
-	if got := f.mustRun("spaces").stdout; got != want {
-		t.Errorf("spaces =\n%s\nwant\n%s", got, want)
-	}
-
-	// The focused workspace's worktree is neither a row of its own nor idle.
-	f.env["HERDR_ACTIVE_WORKSPACE_ID"] = "w2"
-	if got := f.mustRun("spaces").stdout; strings.Contains(got, "\t"+f.wt+"/feature-a\t") {
-		t.Errorf("focused worktree listed:\n%s", got)
-	}
-}
-
-func TestFocused(t *testing.T) {
-	f := newFixture(t)
-	f.workspace(herdr.Workspace{ID: "w1", Number: 1, Path: f.main, Focused: true})
-	f.workspace(herdr.Workspace{ID: "w2", Number: 2, Path: f.wt + "/feature-a"})
-	f.workspace(herdr.Workspace{ID: "w3", Number: 3, Label: "loose"})
-	if got := f.mustRun("focused").stdout; got != f.main+"\n" {
-		t.Errorf("focused = %q", got)
-	}
-	f.env["HERDR_ACTIVE_WORKSPACE_ID"] = "w2"
-	if got := f.mustRun("focused").stdout; got != f.wt+"/feature-a\n" {
-		t.Errorf("by id = %q", got)
-	}
-	f.env["HERDR_ACTIVE_WORKSPACE_ID"] = "w3"
-	if r := f.run("focused"); r.code == 0 {
-		t.Error("no checkout and no cwd should fail")
-	}
-	f.env["HERDR_ACTIVE_PANE_CWD"] = "/x"
-	if got := f.mustRun("focused").stdout; got != "/x\n" {
-		t.Errorf("off a checkout = %q", got)
-	}
-}
-
-func TestRmRefusesWhatIsNotOurs(t *testing.T) {
-	f := newFixture(t)
-	f.mustRun("branch", "local-only")
+	f.mustRun("mine")
 	f.git(f.main, "worktree", "add", "-q", "-b", "agent", f.main+"/.claude/worktrees/agent")
+	f.git(f.main, "worktree", "add", "-q", "-b", "elsewhere", f.scratch+"/elsewhere")
 	for _, tc := range []struct {
 		name, dir, target string
 	}{
 		{"main checkout", f.main, f.main},
+		{"main checkout by branch", f.wt + "/mine", "main"},
 		{"claude worktree", f.main, f.main + "/.claude/worktrees/agent"},
-		{"standing in it", f.wt + "/local-only", f.wt + "/local-only"},
-		{"standing below it", f.wt + "/local-only", "local-only"},
+		{"claude worktree by branch", f.main, "agent"},
+		{"outside .wt", f.main, "elsewhere"},
+		{"standing in it", f.wt + "/mine", f.wt + "/mine"},
+		{"standing below it", f.wt + "/mine/sub", "mine"},
+		{"nothing", f.main, "nowhere"},
 	} {
-		if r := f.runIn(tc.dir, "rm", "-f", tc.target); r.code != 1 {
-			t.Errorf("%s: exit %d", tc.name, r.code)
+		if err := os.MkdirAll(tc.dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if r := f.runIn(tc.dir, "-D", tc.target); r.code != 1 {
+			t.Errorf("%s: exit %d, %q", tc.name, r.code, r.stderr)
 		}
 	}
-	if !isDir(f.wt+"/local-only") || !isDir(f.main+"/.claude/worktrees/agent") {
-		t.Error("a refused target was removed")
-	}
-	if r := f.run("rm"); r.code != 1 || !strings.Contains(r.stderr, "usage: hw rm") {
-		t.Errorf("no target: exit %d, %q", r.code, r.stderr)
-	}
-	if r := f.run("rm", "-x", "local-only"); r.code != 1 || r.stderr != "hw rm: unknown option: -x\n" {
-		t.Errorf("unknown option: exit %d, %q", r.code, r.stderr)
+	for _, d := range []string{f.wt + "/mine", f.main + "/.claude/worktrees/agent", f.scratch + "/elsewhere"} {
+		if !isDir(d) {
+			t.Errorf("%s was removed", d)
+		}
 	}
 }
 
-func TestRmDeletesMergedBranches(t *testing.T) {
+func TestRemoveLeavesTheJudgementToGit(t *testing.T) {
 	f := newFixture(t)
+
+	f.mustRun("dirty")
+	f.write(f.wt+"/dirty/file", "dirty\n")
+	// git worktree remove refuses a dirty worktree with 128.
+	if r := f.run("-d", "dirty"); r.code != 128 || !isDir(f.wt+"/dirty") {
+		t.Errorf("dirty: exit %d, left %v", r.code, isDir(f.wt+"/dirty"))
+	}
+
 	f.git(f.main, "branch", "merged")
-	f.mustRun("branch", "merged")
-	f.mustRun("rm", "merged")
+	f.mustRun("merged")
+	f.mustRun("-d", "merged")
 	if isDir(f.wt+"/merged") || f.hasBranch("merged") {
 		t.Error("merged: worktree or branch left")
 	}
 
-	// A squash merge: the default branch has the change, but none of its
-	// commits.
-	f.mustRun("branch", "squashed")
-	f.write(f.wt+"/squashed/file", "change\n")
-	f.git(f.wt+"/squashed", "add", "file")
-	f.git(f.wt+"/squashed", "commit", "-q", "-m", "change")
-	f.git(f.main, "merge", "-q", "--squash", "squashed")
-	f.git(f.main, "commit", "-q", "-m", "squash")
-	f.git(f.main, "push", "-q", "origin", "main")
-	f.mustRun("rm", "squashed")
-	if f.hasBranch("squashed") {
-		t.Error("squashed: branch left")
+	f.mustRun("feat/unmerged")
+	f.git(f.wt+"/feat/unmerged", "commit", "-q", "--allow-empty", "-m", "unmerged")
+	r := f.run("-d", "feat/unmerged")
+	if r.code != 0 || isDir(f.wt+"/feat/unmerged") || !f.hasBranch("feat/unmerged") {
+		t.Errorf("unmerged: exit %d, worktree left %v, branch kept %v", r.code, isDir(f.wt+"/feat/unmerged"), f.hasBranch("feat/unmerged"))
 	}
-
-	// An unmerged branch stays, with a word on stderr, and so does a pushed
-	// one whose pull request is still open.
-	f.mustRun("branch", "unmerged")
-	f.write(f.wt+"/unmerged/other", "unmerged\n")
-	f.git(f.wt+"/unmerged", "add", "other")
-	f.git(f.wt+"/unmerged", "commit", "-q", "-m", "unmerged")
-	f.git(f.wt+"/unmerged", "push", "-q", "-u", "origin", "unmerged")
-	r := f.mustRun("rm", "unmerged")
-	if !f.hasBranch("unmerged") || !strings.Contains(r.stderr, "kept the branch unmerged, which is not merged into origin/main") {
-		t.Errorf("unmerged: branch kept %v, %q", f.hasBranch("unmerged"), r.stderr)
+	if !strings.Contains(r.stderr, "hw: kept the branch feat/unmerged, which git does not take as merged; -D deletes it") {
+		t.Errorf("unmerged: %q", r.stderr)
 	}
-
-	// The default branch stays even when its worktree goes.
-	f.git(f.main, "switch", "-q", "-c", "elsewhere")
-	f.git(f.main, "worktree", "add", "-q", f.wt+"/main", "main")
-	f.mustRun("rm", f.wt+"/main")
-	if !f.hasBranch("main") {
-		t.Error("the default branch was deleted")
+	if isDir(f.wt + "/feat") {
+		t.Error("the emptied .wt/feat is left")
 	}
 }
 
-func TestRmDirty(t *testing.T) {
+func TestRemoveForce(t *testing.T) {
 	f := newFixture(t)
-	f.mustRun("branch", "dirty")
+	f.mustRun("dirty")
+	f.git(f.wt+"/dirty", "commit", "-q", "--allow-empty", "-m", "unmerged")
 	f.write(f.wt+"/dirty/file", "dirty\n")
-	if f.run("rm", "dirty").code == 0 || !isDir(f.wt+"/dirty") {
-		t.Fatal("dirty: should be refused")
-	}
-	f.mustRun("rm", "-f", "dirty")
-	if isDir(f.wt + "/dirty") {
-		t.Error("rm -f left the worktree")
+	f.mustRun("-D", "dirty")
+	if isDir(f.wt+"/dirty") || f.hasBranch("dirty") {
+		t.Error("-D left the worktree or the branch")
 	}
 }
 
-func TestRmThroughHerdr(t *testing.T) {
+func TestRemoveKeepsTheDefaultBranch(t *testing.T) {
+	for _, flag := range []string{"-d", "-D"} {
+		t.Run(flag, func(t *testing.T) {
+			f := newFixture(t)
+			f.git(f.main, "switch", "-q", "-c", "elsewhere")
+			f.mustRun("main")
+			f.mustRun(flag, "main")
+			if isDir(f.wt+"/main") || !f.hasBranch("main") {
+				t.Errorf("worktree left %v, branch kept %v", isDir(f.wt+"/main"), f.hasBranch("main"))
+			}
+		})
+	}
+}
+
+func TestRemoveTargets(t *testing.T) {
 	f := newFixture(t)
-	f.mustRun("branch", "carried")
+	f.mustRun("by-path")
+	f.mustRun("by-branch")
+	f.git(f.main, "worktree", "add", "-q", "-b", "user/named", f.wt+"/named")
+	// Every target is tried.
+	if r := f.run("-d", "nowhere", f.wt+"/by-path", "by-branch", "named"); r.code != 1 {
+		t.Errorf("exit %d", r.code)
+	}
+	for _, d := range []string{"by-path", "by-branch", "named"} {
+		if isDir(f.wt + "/" + d) {
+			t.Errorf("%s left", d)
+		}
+	}
+}
+
+func TestRemoveThroughHerdr(t *testing.T) {
+	f := newFixture(t)
+	f.mustRun("carried")
 	f.workspace(herdr.Workspace{ID: "w7", Number: 7, Path: f.wt + "/carried"})
 	f.workspace(herdr.Workspace{ID: "w8", Number: 8, Label: "stray"})
 	f.panes("w8", herdr.Pane{ID: "w8:p1", Cwd: f.wt + "/carried/sub"})
 
-	// A dirty one is refused through herdr too, and closes nothing.
+	// What git refuses closes nothing.
 	f.write(f.wt+"/carried/untracked", "dirty\n")
-	f.herdr.log = nil
-	if r := f.run("rm", "carried"); r.code != 1 || r.stderr != "hw: contains modified or untracked files\n" {
-		t.Errorf("dirty: exit %d, %q", r.code, r.stderr)
-	}
-	if f.herdr.loggedPrefix("workspace close") {
-		t.Errorf("dirty closed a workspace: %q", f.herdr.log)
+	if r := f.run("-d", "carried"); r.code == 0 || len(f.herdr.log) > 0 {
+		t.Errorf("dirty: exit %d, herdr %q", r.code, f.herdr.log)
 	}
 	if err := os.Remove(f.wt + "/carried/untracked"); err != nil {
 		t.Fatal(err)
 	}
 
-	f.herdr.log = nil
-	f.mustRun("rm", "carried")
-	want := []string{"worktree remove --workspace w7", "workspace close w8"}
-	if !slices.Equal(f.herdr.log, want) {
+	f.mustRun("-d", "carried")
+	if want := []string{"workspace close w7", "workspace close w8"}; !slices.Equal(f.herdr.log, want) {
 		t.Errorf("herdr: %q, want %q", f.herdr.log, want)
 	}
 	if isDir(f.wt + "/carried") {
@@ -474,62 +414,33 @@ func TestRmThroughHerdr(t *testing.T) {
 	}
 }
 
-func TestRmBusy(t *testing.T) {
+func TestRemoveBusy(t *testing.T) {
 	f := newFixture(t)
-	f.mustRun("branch", "busy")
+	f.mustRun("busy")
 	f.workspace(herdr.Workspace{ID: "w9", Number: 9, Path: f.wt + "/busy"})
 	f.panes("w9", herdr.Pane{ID: "w9:p1", Cwd: f.wt + "/busy"})
 	f.herdr.busy["w9:p1"] = "sleep 600"
-	r := f.run("rm", "busy")
-	if r.code == 0 || r.stderr != "hw: w9:p1 is running sleep 600; -f removes "+f.wt+"/busy anyway\n" {
+	r := f.run("-d", "busy")
+	if r.code == 0 || r.stderr != "hw: w9:p1 is running sleep 600; -D removes "+f.wt+"/busy anyway\n" {
 		t.Errorf("busy: exit %d, %q", r.code, r.stderr)
 	}
 	if !isDir(f.wt + "/busy") {
 		t.Fatal("busy: removed")
 	}
-	f.herdr.log = nil
-	f.mustRun("rm", "-f", "busy")
-	if !f.herdr.logged("worktree remove --workspace w9 --force") {
-		t.Errorf("-f did not force herdr: %q", f.herdr.log)
-	}
-}
-
-func TestRmTargets(t *testing.T) {
-	f := newFixture(t)
-	f.mustRun("branch", "by-id")
-	f.workspace(herdr.Workspace{ID: "w10", Number: 10, Path: f.wt + "/by-id"})
-	// Every target is attempted.
-	if r := f.run("rm", "nowhere", "w10"); r.code != 1 {
-		t.Errorf("exit %d", r.code)
-	}
-	if isDir(f.wt + "/by-id") {
-		t.Error("rm stopped at an unknown target")
-	}
-
-	// A branch named like a workspace id is the branch.
-	f.herdr.ws = nil
-	f.mustRun("branch", "w11")
-	f.mustRun("branch", "other-11")
-	f.workspace(herdr.Workspace{ID: "w11", Number: 11, Path: f.wt + "/other-11"})
-	f.run("rm", "w11")
-	if isDir(f.wt+"/w11") || !isDir(f.wt+"/other-11") {
-		t.Error("the id was taken over the branch")
-	}
-
-	if r := f.runIn(f.scratch, "rm", "w99"); r.code != 1 || !strings.Contains(r.stderr, "not a path, a workspace, or a branch of a repository here: w99") {
-		t.Errorf("outside a repository: exit %d, %q", r.code, r.stderr)
+	f.mustRun("-D", "busy")
+	if isDir(f.wt+"/busy") || !f.herdr.logged("workspace close w9") {
+		t.Errorf("-D: left %v, herdr %q", isDir(f.wt+"/busy"), f.herdr.log)
 	}
 }
 
 // Only what stands on the worktree alone is closed: not a workspace on
 // another checkout, not one with a pane elsewhere, not the focused one. Those
 // panes are still checked for running processes.
-func TestRmSharedWorktree(t *testing.T) {
+func TestRemoveSharedWorktree(t *testing.T) {
 	f := newFixture(t)
-	f.mustRun("branch", "shared")
-	f.mustRun("branch", "feature/a")
-	f.workspace(herdr.Workspace{ID: "w12", Number: 12, Path: f.wt + "/shared"})
-	f.workspace(herdr.Workspace{ID: "w13", Number: 13, Path: f.wt + "/feature-a"})
+	f.mustRun("shared")
+	f.mustRun("other")
+	f.workspace(herdr.Workspace{ID: "w13", Number: 13, Path: f.wt + "/other"})
 	f.workspace(herdr.Workspace{ID: "w14", Number: 14, Label: "mixed"})
 	f.workspace(herdr.Workspace{ID: "w15", Number: 15, Label: "focused", Focused: true})
 	f.panes("w13", herdr.Pane{ID: "w13:p1", Cwd: f.wt + "/shared"})
@@ -537,13 +448,12 @@ func TestRmSharedWorktree(t *testing.T) {
 	f.panes("w15", herdr.Pane{ID: "w15:p1", Cwd: f.wt + "/shared"})
 	f.herdr.busy["w14:p2"] = "-"
 	f.herdr.busy["w13:p1"] = "-"
-	if r := f.run("rm", "shared"); r.code == 0 || !strings.Contains(r.stderr, "w13:p1 is running process group 2") {
+	if r := f.run("-d", "shared"); r.code == 0 || !strings.Contains(r.stderr, "w13:p1 is running process group 2") {
 		t.Errorf("unnamed process: exit %d, %q", r.code, r.stderr)
 	}
 
 	clear(f.herdr.busy)
-	f.herdr.log = nil
-	r := f.mustRun("rm", "shared")
+	r := f.mustRun("-d", "shared")
 	if f.herdr.loggedPrefix("workspace close") {
 		t.Errorf("closed a workspace: %q", f.herdr.log)
 	}
@@ -554,121 +464,174 @@ func TestRmSharedWorktree(t *testing.T) {
 	}
 }
 
-func TestRmHerdrFailures(t *testing.T) {
+func TestRemoveHerdrFailures(t *testing.T) {
 	f := newFixture(t)
-	f.mustRun("branch", "blind")
+	f.mustRun("blind")
 
 	// A pane list herdr cannot give is a refusal, not a pass.
 	f.workspace(herdr.Workspace{ID: "w16", Number: 16, Path: f.wt + "/blind"})
 	f.herdr.fail["panes-w16"] = true
-	if r := f.run("rm", "blind"); r.code == 0 || r.stderr != "hw: herdr could not list the panes of w16\n" {
+	if r := f.run("-d", "blind"); r.code == 0 || r.stderr != "hw: herdr could not list the panes of w16\n" {
 		t.Errorf("no pane list: exit %d, %q", r.code, r.stderr)
 	}
 	if !isDir(f.wt + "/blind") {
 		t.Fatal("removed without a pane list")
 	}
 
-	// herdr's refusal to close is passed on, not swallowed.
-	f.herdr.ws = nil
-	f.workspace(herdr.Workspace{ID: "w17", Number: 17, Label: "stray"})
-	f.panes("w17", herdr.Pane{ID: "w17:p1", Cwd: f.wt + "/blind"})
-	f.herdr.fail["close-w17"] = true
-	if r := f.run("rm", "blind"); r.code == 0 || !strings.Contains(r.stderr, "hw: close the group") {
+	// herdr's refusal to close is passed on, after the worktree is gone.
+	f.herdr.fail["panes-w16"] = false
+	f.herdr.fail["close-w16"] = true
+	if r := f.run("-d", "blind"); r.code == 0 || r.stderr != "hw: close the group\n" {
 		t.Errorf("close refused: exit %d, %q", r.code, r.stderr)
 	}
-	if r := f.run("close", "w17"); r.code == 0 || r.stderr != "hw: close the group\n" {
-		t.Errorf("close: exit %d, %q", r.code, r.stderr)
+	if isDir(f.wt + "/blind") {
+		t.Error("worktree left")
 	}
 }
 
-// Outside herdr, rm still removes with git; inside, a herdr that does not
+// Outside herdr, -d removes with git alone; inside, a herdr that does not
 // answer is a refusal.
-func TestRmWithoutHerdr(t *testing.T) {
+func TestRemoveWithoutHerdr(t *testing.T) {
 	f := newFixture(t)
-	f.mustRun("branch", "offline")
+	f.mustRun("offline")
 	f.herdr.fail["workspace-list"] = true
 	f.env["HERDR_ENV"] = "1"
-	if f.run("rm", "offline").code == 0 || !isDir(f.wt+"/offline") {
+	if f.run("-d", "offline").code == 0 || !isDir(f.wt+"/offline") {
 		t.Fatal("inside herdr, a silent herdr should refuse")
 	}
 	delete(f.env, "HERDR_ENV")
-	r := f.mustRun("rm", "offline")
-	if isDir(f.wt+"/offline") || !strings.Contains(r.stderr, "hw: not inside herdr; removing with git alone") {
-		t.Errorf("outside herdr: %q", r.stderr)
-	}
-}
-
-func TestClose(t *testing.T) {
-	f := newFixture(t)
-	f.mustRun("close", "w3", "w5")
-	if !slices.Equal(f.herdr.log, []string{"workspace close w3", "workspace close w5"}) {
-		t.Errorf("herdr: %q", f.herdr.log)
-	}
-	if r := f.run("close"); r.code != 1 {
-		t.Errorf("no id: exit %d", r.code)
+	if r := f.run("-d", "offline"); r.code != 0 || isDir(f.wt+"/offline") {
+		t.Errorf("outside herdr: exit %d, %q", r.code, r.stderr)
 	}
 }
 
 func TestUsage(t *testing.T) {
 	f := newFixture(t)
-	if r := f.run("nope"); r.code != 1 || !strings.HasPrefix(r.stderr, "hw: unknown subcommand: nope\nusage:") {
-		t.Errorf("unknown: exit %d, %q", r.code, r.stderr)
-	}
-	if r := f.run(); r.code != 1 || !strings.HasPrefix(r.stderr, "usage:") {
-		t.Errorf("none: exit %d, %q", r.code, r.stderr)
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		stderr string
+	}{
+		{"unknown option", []string{"-x"}, "hw: unknown option: -x\nusage:"},
+		{"two modes", []string{"-d", "--pr", "1"}, "hw: -d and --pr do not go together"},
+		{"-d without a target off a terminal", []string{"-d"}, "usage:"},
+		{"--pr without a number off a terminal", []string{"--pr"}, "usage:"},
+		{"--repo without a spec off a terminal", []string{"--repo"}, "usage:"},
+		{"three targets", []string{"a", "b", "c"}, "usage:"},
+	} {
+		if r := f.run(tc.args...); r.code != 1 || !strings.HasPrefix(r.stderr, tc.stderr) {
+			t.Errorf("%s: exit %d, %q", tc.name, r.code, r.stderr)
+		}
 	}
 	if r := f.run("--help"); r.code != 0 || !strings.HasPrefix(r.stdout, "usage:") {
 		t.Errorf("help: exit %d, %q", r.code, r.stdout)
 	}
-}
-
-func TestGitExitStatusIsPassedOn(t *testing.T) {
-	f := newFixture(t)
-	f.mustRun("branch", "dirty")
-	f.write(f.wt+"/dirty/file", "dirty\n")
-	// git worktree remove refuses a dirty worktree with 128.
-	if r := f.run("rm", "dirty"); r.code != 128 {
-		t.Errorf("exit %d, want git's 128", r.code)
+	// What used to be a command is a branch now.
+	if r := f.mustRun("list"); lastLine(r.stdout) != f.wt+"/list" {
+		t.Errorf("list: %q", r.stdout)
 	}
 }
 
-// A refused rm is offered once more with -f; nothing else is asked.
-func TestCleanUpOffersForceForARefusedRm(t *testing.T) {
+func TestBranchRows(t *testing.T) {
 	f := newFixture(t)
-	f.mustRun("branch", "kept")
-	f.mustRun("branch", "dropped")
+	f.mustRun("feature/a")
+	f.git(f.main, "branch", "spare")
+	// A tag of the same name must not turn the row into heads/spare.
+	f.git(f.main, "tag", "spare")
+	f.remoteOnly("solo")
+	f.git(f.main, "fetch", "-q", "origin")
+	rows, err := f.app(f.main, io.Discard).branchRows()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shown []string
+	for _, r := range rows {
+		shown = append(shown, r.display+"\t"+r.arg)
+	}
+	if !strings.HasPrefix(shown[0], "worktree ") {
+		t.Errorf("worktrees first: %q", shown)
+	}
+	for _, want := range []string{"worktree feature/a\tfeature/a", "local    spare\tspare", "origin   solo\tsolo"} {
+		if !slices.Contains(shown, want) {
+			t.Errorf("missing %q in %q", want, shown)
+		}
+	}
+	if slices.ContainsFunc(shown, func(l string) bool { return strings.HasSuffix(l, "\tHEAD") }) {
+		t.Errorf("origin/HEAD listed: %q", shown)
+	}
+}
+
+func TestPRRows(t *testing.T) {
+	f := newFixture(t)
+	f.gh.prs = []forge.PR{{Number: 3, Title: "fix it", Author: "someone"}}
+	f.az.prs = []forge.PR{{Number: 12, Title: "add a thing", Author: "Some One"}}
+	rows, err := f.app(f.main, io.Discard).prRows()
+	if err != nil || !slices.Equal(rows, []row{{display: "#3  fix it  (someone)", arg: "3"}}) {
+		t.Errorf("github: %+v, %v", rows, err)
+	}
+	f.setOrigin("https://dev.azure.com/org/proj/_git/proj")
+	rows, err = f.app(f.main, io.Discard).prRows()
+	if err != nil || !slices.Equal(rows, []row{{display: "!12  add a thing  (Some One)", arg: "12"}}) {
+		t.Errorf("azure: %+v, %v", rows, err)
+	}
+}
+
+func TestRemovalRows(t *testing.T) {
+	f := newFixture(t)
+	f.mustRun("feat/a")
+	f.mustRun("here")
+	f.git(f.main, "worktree", "add", "-q", "-b", "user/named", f.wt+"/named")
+	f.git(f.main, "worktree", "add", "-q", "-b", "agent", f.main+"/.claude/worktrees/agent")
+	f.workspace(herdr.Workspace{ID: "w2", Number: 2, Path: f.wt + "/feat/a"})
+	rows, err := f.app(f.wt+"/here", io.Discard).removalRows()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []row{
+		{display: "feat/a  [2]", arg: f.wt + "/feat/a"},
+		{display: "named (user/named)", arg: f.wt + "/named"},
+	}
+	if !slices.Equal(rows, want) {
+		t.Errorf("rows = %+v, want %+v", rows, want)
+	}
+}
+
+// A refused -d is offered once more as -D; nothing else is asked.
+func TestRemoveChosenOffersForce(t *testing.T) {
+	f := newFixture(t)
+	f.mustRun("kept")
+	f.mustRun("dropped")
 	for _, b := range []string{"kept", "dropped"} {
 		f.write(f.wt+"/"+b+"/file", "dirty\n")
 	}
-	rows := func(b string) []row {
-		return []row{{display: "[-] owner/proj " + b, action: "rm", arg: f.wt + "/" + b, dir: f.wt + "/" + b}}
-	}
+	rows := func(b string) []row { return []row{{display: b, arg: f.wt + "/" + b}} }
 
 	tty := &fakeTTY{in: strings.NewReader("n")}
-	if err := f.app(f.main, io.Discard).cleanUp(tty, rows("kept")); err == nil {
-		t.Error("a declined -f should fail")
+	if err := f.app(f.main, io.Discard).removeChosen(tty, rows("kept"), false); err == nil {
+		t.Error("a declined -D should fail")
 	}
 	if !isDir(f.wt + "/kept") {
 		t.Error("removed without a yes")
 	}
-	if !strings.Contains(tty.out.String(), "remove [-] owner/proj kept anyway, discarding its changes and what runs in it? [y/N] ") {
+	if !strings.Contains(tty.out.String(), "remove kept anyway, discarding its changes, its unmerged branch and what runs in it? [y/N] ") {
 		t.Errorf("question: %q", tty.out.String())
 	}
 
 	tty = &fakeTTY{in: strings.NewReader("y")}
-	if err := f.app(f.main, io.Discard).cleanUp(tty, rows("dropped")); err != nil {
+	if err := f.app(f.main, io.Discard).removeChosen(tty, rows("dropped"), false); err != nil {
 		t.Errorf("err = %v", err)
 	}
 	if isDir(f.wt + "/dropped") {
 		t.Error("not removed after a yes")
 	}
 
-	// A refused close is not asked about again.
+	// Under -D there is nothing more to offer.
+	f.mustRun("busy")
+	f.workspace(herdr.Workspace{ID: "w3", Number: 3, Path: f.wt + "/busy"})
 	f.herdr.fail["close-w3"] = true
 	tty = &fakeTTY{in: strings.NewReader("y")}
-	err := f.app(f.main, io.Discard).cleanUp(tty, []row{{display: "[3] loose", action: "close", arg: "w3"}})
-	if err == nil || tty.out.Len() != 0 {
-		t.Errorf("close: err %v, asked %q", err, tty.out.String())
+	if err := f.app(f.main, io.Discard).removeChosen(tty, rows("busy"), true); err == nil || tty.out.Len() != 0 {
+		t.Errorf("-D: err %v, asked %q", err, tty.out.String())
 	}
 }
 

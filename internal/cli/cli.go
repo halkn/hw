@@ -7,33 +7,31 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 
 	"github.com/halkn/hw/internal/forge"
 	"github.com/halkn/hw/internal/herdr"
 )
 
-const usage = `usage: hw <command> [<args>]
+const usage = `usage: hw [<branch|path> [<start-point>]]
+       hw -d|-D [<branch|path>...]
+       hw --pr [<number>]
+       hw --repo [<spec|path>]
 
-  repo <spec|path>                open a workspace on the clone (` + "`rpo get`" + ` first)
-  branch <name> [<base>]          create or reuse its worktree and open it
-  pr <number>                     the same for a pull request (GitHub or Azure DevOps)
-  rm [-f] <path|branch|id>...     remove worktrees, close their workspaces, delete merged branches
-  close <id>...                   close workspaces only
-  branches                        rows of the branches to open
-  prs                             rows of the open pull requests
-  spaces                          rows to clean up (workspaces, then idle worktrees)
-  list                            rows of every worktree under $WT_ROOT
-  focused                         the checkout of the focused workspace
-  root                            print $WT_ROOT
+  hw <target>         switch to the worktree of a branch, making it under
+                      <main checkout>/.wt when there is none: from the local
+                      branch, else from origin's, else from <start-point>
+                      (HEAD when left out). The last line of stdout is its path.
+  hw -d <target>...   remove worktrees under .wt and close their workspaces;
+                      git refuses one with changes and keeps an unmerged branch
+  hw -D <target>...   remove them anyway, with their branches
+  hw --pr <number>    switch to the head branch of a pull request (GitHub or
+                      Azure DevOps, not from a fork)
+  hw --repo <spec>    open a workspace on a clone (` + "`rpo get`" + ` first)
 
-Opening a workspace that is already open focuses it instead. rm refuses a
-worktree with local changes or a running process in one of its panes; -f
-removes it anyway. A branch is deleted when it is in origin's default branch,
-squash merges included, and kept otherwise. Outside herdr, rm uses git alone.
-
-With no arguments on a terminal, repo, branch, pr and rm open a picker: of the
-clones, of the branches and pull requests of the focused workspace's
-repository, and of the workspaces and worktrees to clean up.
+Inside herdr, the worktree is opened in a workspace, or focused when one is
+open. With no target on a terminal, hw, -d, --pr and --repo open a picker; off
+one, hw lists the worktrees as <path><TAB><branch>.
 `
 
 type Herdr interface {
@@ -44,14 +42,12 @@ type Herdr interface {
 	OpenWorktree(main, path string) error
 	CreateWorkspace(dir string) error
 	FocusWorkspace(id string) error
-	RemoveWorktree(workspace string, force bool) error
 	CloseWorkspace(id string) error
 }
 
 type GitHub interface {
 	Installed() bool
-	PRHead(dir, number string) (string, error)
-	PRCheckout(dir, number, path string) error
+	PRHead(dir, number string) (forge.Head, error)
 	PRs(dir string) ([]forge.PR, error)
 }
 
@@ -72,8 +68,9 @@ type Env struct {
 	Stdout, Stderr io.Writer
 	Getenv         func(string) string
 	Home           string
-	// Dir is the working directory: where git runs when no checkout is named,
-	// and the worktree rm refuses to remove from under the caller.
+	// Dir is the working directory: the repository a target is looked up in,
+	// where a start-point is resolved, and the worktree -d refuses to remove
+	// from under the caller.
 	Dir    string
 	Herdr  Herdr
 	GitHub GitHub
@@ -93,7 +90,7 @@ func (e *exitError) Error() string { return fmt.Sprintf("exit status %d", e.code
 var errSilent = &exitError{code: 1}
 
 func failf(format string, a ...any) error {
-	return fmt.Errorf("hw: "+format, a...)
+	return fmt.Errorf(format, a...)
 }
 
 type app struct {
@@ -121,54 +118,82 @@ func (a *app) report(err error) int {
 	if xe, ok := errors.AsType[*exec.ExitError](err); ok {
 		return xe.ExitCode()
 	}
-	fmt.Fprintln(a.env.Stderr, err)
+	fmt.Fprintln(a.env.Stderr, "hw: "+err.Error())
 	return 1
 }
 
+type mode string
+
+const (
+	modeSwitch      mode = ""
+	modeRemove      mode = "-d"
+	modeForceRemove mode = "-D"
+	modePR          mode = "--pr"
+	modeRepo        mode = "--repo"
+)
+
+func (a *app) usageError() error {
+	fmt.Fprint(a.env.Stderr, usage)
+	return errSilent
+}
+
+// Every argument that is not a flag is a target, so no name is taken for a
+// command.
 func (a *app) dispatch(args []string) error {
-	if len(args) == 0 {
-		fmt.Fprint(a.env.Stderr, usage)
-		return errSilent
+	m := modeSwitch
+	var targets []string
+	flags := true
+	for _, arg := range args {
+		if !flags || arg == "-" || !strings.HasPrefix(arg, "-") {
+			targets = append(targets, arg)
+			continue
+		}
+		switch arg {
+		case "--":
+			flags = false
+		case "-h", "--help":
+			fmt.Fprint(a.env.Stdout, usage)
+			return nil
+		case string(modeRemove), string(modeForceRemove), string(modePR), string(modeRepo):
+			if m != modeSwitch && m != mode(arg) {
+				return failf("%s and %s do not go together", m, arg)
+			}
+			m = mode(arg)
+		default:
+			fmt.Fprintf(a.env.Stderr, "hw: unknown option: %s\n", arg)
+			return a.usageError()
+		}
 	}
-	cmd, rest := args[0], args[1:]
-	switch cmd {
-	case "root":
-		fmt.Fprintln(a.env.Stdout, a.root())
-		return nil
-	case "repo":
-		return a.cmdRepo(rest)
-	case "branch":
-		return a.cmdBranch(rest)
-	case "pr":
-		return a.cmdPR(rest)
-	case "rm":
-		return a.cmdRm(rest)
-	case "close":
-		return a.cmdClose(rest)
-	case "branches":
-		return a.cmdBranches()
-	case "prs":
-		return a.cmdPRs()
-	case "spaces":
-		return a.cmdSpaces()
-	case "list":
-		return a.cmdList()
-	case "focused":
-		return a.cmdFocused()
-	case "-h", "--help", "help":
-		fmt.Fprint(a.env.Stdout, usage)
-		return nil
-	default:
-		fmt.Fprintf(a.env.Stderr, "hw: unknown subcommand: %s\n", cmd)
-		fmt.Fprint(a.env.Stderr, usage)
-		return errSilent
+
+	if len(targets) == 0 {
+		if tty := a.terminal(); tty != nil {
+			return a.pick(tty, m)
+		}
+		if m == modeSwitch {
+			return a.list()
+		}
+		return a.usageError()
 	}
-}
-
-func usageError(line string) error {
-	return errors.New("usage: " + line)
-}
-
-func (a *app) printUsage(line string) {
-	fmt.Fprintln(a.env.Stdout, "usage: "+line)
+	switch m {
+	case modeRemove, modeForceRemove:
+		return a.remove(targets, m == modeForceRemove)
+	case modePR:
+		if len(targets) > 1 {
+			return a.usageError()
+		}
+		return a.pr(strings.TrimLeft(targets[0], "#!"))
+	case modeRepo:
+		if len(targets) > 1 {
+			return a.usageError()
+		}
+		return a.repo(targets[0])
+	}
+	if len(targets) > 2 {
+		return a.usageError()
+	}
+	start := ""
+	if len(targets) == 2 {
+		start = targets[1]
+	}
+	return a.switchTo(targets[0], start)
 }
