@@ -103,10 +103,9 @@ func (a *app) removalRows() ([]row, error) {
 		return nil, err
 	}
 	ws, _ := a.workspaces()
-	here := a.resolve(a.env.Dir)
 	var rows []row
 	for _, w := range wts {
-		if !strings.HasPrefix(w.Path, repo.Base()+"/") || within(here, w.Path) {
+		if repo.Removable(w.Path) != nil {
 			continue
 		}
 		shown := strings.TrimPrefix(w.Path, repo.Base()+"/")
@@ -114,7 +113,7 @@ func (a *app) removalRows() ([]row, error) {
 			shown += " (" + w.Branch + ")"
 		}
 		for _, s := range ws {
-			if s.Path != "" && a.resolve(s.Path) == w.Path {
+			if a.on(s, w.Path) {
 				shown += fmt.Sprintf("  [%d]", s.Number)
 			}
 		}

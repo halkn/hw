@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"github.com/halkn/hw/internal/herdr"
 	"github.com/halkn/hw/internal/worktree"
 )
 
@@ -25,14 +26,14 @@ type rmPlan struct {
 // A workspace on the worktree is closed, and so is one with no checkout whose
 // panes are all inside it, unless it is the focused one. Any other pane inside
 // is only named.
-func (a *app) plan(wtPath string) (rmPlan, error) {
+func (a *app) plan(ws []herdr.Workspace, wtPath string) (rmPlan, error) {
 	var p rmPlan
-	for _, w := range a.ws {
+	for _, w := range ws {
 		panes, err := a.workspacePanes(w.ID)
 		if err != nil {
 			return p, err
 		}
-		if w.Path != "" && a.resolve(w.Path) == wtPath {
+		if a.on(w, wtPath) {
 			p.toClose = append(p.toClose, w.ID)
 			for _, pane := range panes {
 				p.panesToCheck = append(p.panesToCheck, pane.ID)
@@ -42,7 +43,7 @@ func (a *app) plan(wtPath string) (rmPlan, error) {
 		var here []string
 		outside := 0
 		for _, pane := range panes {
-			if pane.Cwd != "" && within(a.resolve(pane.Cwd), wtPath) {
+			if pane.Cwd != "" && worktree.Within(a.resolve(pane.Cwd), wtPath) {
 				here = append(here, pane.ID)
 			} else {
 				outside++
@@ -80,8 +81,8 @@ func (a *app) removeOne(repo *worktree.Repo, wtPath string, force bool) error {
 	branch := repo.BranchAt(wtPath)
 
 	var p rmPlan
-	if _, err := a.workspaces(); err == nil {
-		if p, err = a.plan(wtPath); err != nil {
+	if ws, err := a.workspaces(); err == nil {
+		if p, err = a.plan(ws, wtPath); err != nil {
 			return err
 		}
 	} else if a.insideHerdr() {

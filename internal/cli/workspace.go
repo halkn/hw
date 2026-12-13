@@ -3,7 +3,6 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/halkn/hw/internal/herdr"
 )
@@ -71,6 +70,7 @@ func (a *app) warnf(format string, args ...any) {
 	fmt.Fprintf(a.env.Stderr, "hw: "+format+"\n", args...)
 }
 
-func within(p, dir string) bool {
-	return p == dir || strings.HasPrefix(p, dir+"/")
+// on reports whether the workspace w is open on the checkout at p.
+func (a *app) on(w herdr.Workspace, p string) bool {
+	return w.Path != "" && a.resolve(w.Path) == p
 }

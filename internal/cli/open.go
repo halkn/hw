@@ -3,7 +3,6 @@ package cli
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -77,7 +76,7 @@ func (a *app) open(main, p string) error {
 		return err
 	}
 	for _, w := range ws {
-		if w.Path != "" && a.resolve(w.Path) == p {
+		if a.on(w, p) {
 			return a.afterHerdrAction(a.env.Herdr.FocusWorkspace(w.ID))
 		}
 	}
@@ -152,11 +151,10 @@ func (a *app) pr(number string) error {
 
 // origin's URL is read as configured, before any insteadOf rewrites it.
 func (a *app) host(main string) (string, error) {
-	out, err := exec.Command("git", "-C", main, "config", "--get", "remote.origin.url").Output()
+	url, err := a.gitOut(main, "config", "--get", "remote.origin.url")
 	if err != nil {
 		return "", failf("this repository has no origin")
 	}
-	url := strings.TrimSpace(string(out))
 	has := func(s string) bool { return strings.Contains(url, s+":") || strings.Contains(url, s+"/") }
 	switch {
 	case has("github.com"):

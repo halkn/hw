@@ -28,6 +28,7 @@ type Repo struct {
 	Main   string
 	dir    string
 	stderr io.Writer
+	wts    []Worktree
 }
 
 // Open finds the repository dir is in.
@@ -94,6 +95,9 @@ func (r *Repo) hasRef(ref string) bool {
 
 // Worktrees lists the main checkout first, as `git worktree list` always does.
 func (r *Repo) Worktrees() ([]Worktree, error) {
+	if r.wts != nil {
+		return r.wts, nil
+	}
 	args := []string{"worktree", "list", "--porcelain"}
 	if r.Main != "" {
 		args = r.inMain(args...)
@@ -114,6 +118,7 @@ func (r *Repo) Worktrees() ([]Worktree, error) {
 			wts[len(wts)-1].Head = h
 		}
 	}
+	r.wts = wts
 	return wts, nil
 }
 
@@ -146,7 +151,7 @@ func (r *Repo) BranchAt(p string) string {
 // byName is a worktree named relative to Base.
 func (r *Repo) byName(name string) (string, bool) {
 	p := Resolve(r.Base() + "/" + name)
-	return p, within(p, r.Base()) && r.isWorktree(p)
+	return p, Within(p, r.Base()) && r.isWorktree(p)
 }
 
 // Switch returns the worktree of target, a branch or a name under Base,
@@ -168,13 +173,14 @@ func (r *Repo) Switch(target, start string) (string, error) {
 		}
 		return at, nil
 	}
-	if start == "" && !r.hasRef("refs/heads/"+target) {
+	hasLocal := start == "" && r.hasRef("refs/heads/"+target)
+	if start == "" && !hasLocal {
 		if p, ok := r.byName(target); ok {
 			return p, nil
 		}
 	}
-	if !r.ok("check-ref-format", "--branch", target) {
-		return "", fmt.Errorf("not a valid branch name: %s", target)
+	if err := r.validBranch(target); err != nil {
+		return "", err
 	}
 	path, err := r.prepare(target)
 	if err != nil {
@@ -183,33 +189,28 @@ func (r *Repo) Switch(target, start string) (string, error) {
 
 	switch {
 	case start != "":
-		err = r.loud(r.inMain("worktree", "add", "-b", target, path, startRev)...)
-	case r.hasRef("refs/heads/" + target):
-		err = r.loud(r.inMain("worktree", "add", path, target)...)
-	default:
-		if !r.fetch(target) {
-			r.warnf("could not fetch %s from origin; using what is known of it", target)
-		}
-		if r.hasRef("refs/remotes/origin/" + target) {
-			err = r.loud(r.inMain("worktree", "add", "--track", "-b", target, path, "origin/"+target)...)
-		} else if head, herr := r.out("rev-parse", "-q", "--verify", "HEAD^{commit}"); herr != nil {
-			return "", fmt.Errorf("no commit to start %s from", target)
-		} else {
-			err = r.loud(r.inMain("worktree", "add", "-b", target, path, head)...)
-		}
+		return r.add(path, "-b", target, path, startRev)
+	case hasLocal:
+		return r.add(path, path, target)
 	}
+	if !r.fetch(target) {
+		r.warnf("could not fetch %s from origin; using what is known of it", target)
+	}
+	if r.hasRef("refs/remotes/origin/" + target) {
+		return r.add(path, "--track", "-b", target, path, "origin/"+target)
+	}
+	head, err := r.out("rev-parse", "-q", "--verify", "HEAD^{commit}")
 	if err != nil {
-		r.prune(filepath.Dir(path))
-		return "", err
+		return "", fmt.Errorf("no commit to start %s from", target)
 	}
-	return path, nil
+	return r.add(path, "-b", target, path, head)
 }
 
 // Track returns the worktree of a branch on origin, fetched first and brought
 // up to origin when only a fast-forward away.
 func (r *Repo) Track(branch string) (string, error) {
-	if !r.ok("check-ref-format", "--branch", branch) {
-		return "", fmt.Errorf("not a valid branch name: %s", branch)
+	if err := r.validBranch(branch); err != nil {
+		return "", err
 	}
 	if !r.fetch(branch) {
 		return "", fmt.Errorf("could not fetch %s from origin", branch)
@@ -224,11 +225,23 @@ func (r *Repo) Track(branch string) (string, error) {
 	}
 	if r.hasRef("refs/heads/" + branch) {
 		r.fastForward(branch, "")
-		err = r.loud(r.inMain("worktree", "add", path, branch)...)
-	} else {
-		err = r.loud(r.inMain("worktree", "add", "--track", "-b", branch, path, "origin/"+branch)...)
+		return r.add(path, path, branch)
 	}
-	if err != nil {
+	return r.add(path, "--track", "-b", branch, path, "origin/"+branch)
+}
+
+func (r *Repo) validBranch(name string) error {
+	if !r.ok("check-ref-format", "--branch", name) {
+		return fmt.Errorf("not a valid branch name: %s", name)
+	}
+	return nil
+}
+
+// add runs `git worktree add args` for the worktree at path, and clears what
+// prepare made for it when git fails.
+func (r *Repo) add(path string, args ...string) (string, error) {
+	r.wts = nil
+	if err := r.loud(r.inMain(append([]string{"worktree", "add"}, args...)...)...); err != nil {
 		r.prune(filepath.Dir(path))
 		return "", err
 	}
@@ -298,10 +311,10 @@ func (r *Repo) Find(target string) (string, error) {
 // Removable refuses what hw did not make, and the worktree the caller stands
 // in, which git would remove without a word.
 func (r *Repo) Removable(p string) error {
-	if !within(p, r.Base()) || p == r.Base() || !r.isWorktree(p) {
+	if !Within(p, r.Base()) || p == r.Base() || !r.isWorktree(p) {
 		return fmt.Errorf("not a worktree under %s: %s", r.Base(), p)
 	}
-	if within(r.dir, p) {
+	if Within(r.dir, p) {
 		return fmt.Errorf("cannot remove the worktree you are standing in: %s", p)
 	}
 	return nil
@@ -309,6 +322,7 @@ func (r *Repo) Removable(p string) error {
 
 // Remove leaves it to git to refuse a worktree with changes, unless forced.
 func (r *Repo) Remove(p string, force bool) error {
+	r.wts = nil
 	args := []string{"worktree", "remove"}
 	if force {
 		args = append(args, "--force")
@@ -322,7 +336,7 @@ func (r *Repo) Remove(p string, force bool) error {
 
 // prune removes the directories a worktree of a branch with / left empty.
 func (r *Repo) prune(dir string) {
-	for within(dir, r.Base()) && dir != r.Base() && os.Remove(dir) == nil {
+	for Within(dir, r.Base()) && dir != r.Base() && os.Remove(dir) == nil {
 		dir = filepath.Dir(dir)
 	}
 }
@@ -358,10 +372,8 @@ func (r *Repo) defaultBranch() (string, bool) {
 // Resolve makes p absolute with its symlinks resolved, as far as it exists,
 // since git, herdr and the caller spell the same directory differently.
 func Resolve(p string) string {
-	if !filepath.IsAbs(p) {
-		if wd, err := os.Getwd(); err == nil {
-			p = filepath.Join(wd, p)
-		}
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
 	}
 	return resolveAbs(filepath.Clean(p))
 }
@@ -377,6 +389,7 @@ func resolveAbs(p string) string {
 	return filepath.Join(resolveAbs(parent), filepath.Base(p))
 }
 
-func within(p, dir string) bool {
+// Within reports whether p is dir or under it.
+func Within(p, dir string) bool {
 	return p == dir || strings.HasPrefix(p, dir+"/")
 }

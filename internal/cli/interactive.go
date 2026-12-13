@@ -24,15 +24,16 @@ func (a *app) terminal() *os.File {
 }
 
 func (a *app) pick(tty *os.File, m mode) error {
+	flow := func() error { return a.pickBranch(tty) }
 	switch m {
 	case modeRemove, modeForceRemove:
-		return a.interactive(tty, func() error { return a.pickRemove(tty, m == modeForceRemove) })
+		flow = func() error { return a.pickRemove(tty, m == modeForceRemove) }
 	case modePR:
-		return a.interactive(tty, func() error { return a.pickPR(tty) })
+		flow = func() error { return a.pickPR(tty) }
 	case modeRepo:
-		return a.interactive(tty, func() error { return a.pickRepo(tty) })
+		flow = func() error { return a.pickRepo(tty) }
 	}
-	return a.interactive(tty, func() error { return a.pickBranch(tty) })
+	return a.interactive(tty, flow)
 }
 
 // A herdr popup closes as soon as its command ends and takes what was printed

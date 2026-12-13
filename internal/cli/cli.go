@@ -174,18 +174,15 @@ func (a *app) dispatch(args []string) error {
 		}
 		return a.usageError()
 	}
+	if (m == modePR || m == modeRepo) && len(targets) > 1 {
+		return a.usageError()
+	}
 	switch m {
 	case modeRemove, modeForceRemove:
 		return a.remove(targets, m == modeForceRemove)
 	case modePR:
-		if len(targets) > 1 {
-			return a.usageError()
-		}
 		return a.pr(strings.TrimLeft(targets[0], "#!"))
 	case modeRepo:
-		if len(targets) > 1 {
-			return a.usageError()
-		}
 		return a.repo(targets[0])
 	}
 	if len(targets) > 2 {
