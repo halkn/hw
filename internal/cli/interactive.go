@@ -49,8 +49,6 @@ func (a *app) interactive(tty *os.File, flow func() error) error {
 	return &exitError{code: code}
 }
 
-// Inside herdr, a picker works on the focused workspace's checkout, not on
-// wherever the popup's pane has gone.
 func (a *app) enterFocusedCheckout() error {
 	if !a.insideHerdr() {
 		return nil
@@ -177,7 +175,6 @@ func (a *app) pickRemove(tty *os.File, force bool) error {
 	return a.removeChosen(tty, chosen, force)
 }
 
-// A refused -d is offered once more as -D; nothing else is asked.
 func (a *app) removeChosen(tty io.ReadWriter, chosen []row, force bool) error {
 	failed := false
 	for _, r := range chosen {

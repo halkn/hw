@@ -91,8 +91,6 @@ func (a *app) prRows() ([]row, error) {
 	return rows, nil
 }
 
-// removalRows are the worktrees under .wt but the one the caller stands in,
-// each with the numbers of the workspaces open on it.
 func (a *app) removalRows() ([]row, error) {
 	repo, err := a.repoHere()
 	if err != nil {
@@ -142,7 +140,6 @@ func (a *app) focusedCheckout() (string, error) {
 	return "", failf("the focused workspace has no checkout")
 }
 
-// gitOut reads git for the rows and previews, which only show what git says.
 func (a *app) gitOut(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
 	cmd.Dir = a.env.Dir

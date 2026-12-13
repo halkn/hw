@@ -25,7 +25,6 @@ func (a *app) repoHere() (*worktree.Repo, error) {
 	return worktree.Open(a.env.Dir, a.env.Stderr)
 }
 
-// atPath is the worktree a target names as a path, of whichever repository.
 func (a *app) atPath(target string) (*worktree.Repo, string, bool) {
 	if !a.isDir(target) {
 		return nil, "", false
@@ -53,8 +52,6 @@ func (a *app) switchTo(target, start string) error {
 	return a.show(repo.Main, p)
 }
 
-// show prints the path, the boundary between git's side and herdr's, and
-// opens it when inside herdr.
 func (a *app) show(main, p string) error {
 	fmt.Fprintln(a.env.Stdout, p)
 	if !a.insideHerdr() {
@@ -100,8 +97,6 @@ func (a *app) repo(spec string) error {
 	return a.show(repo.Main, a.resolve(dir))
 }
 
-// Only a pull request from origin's own branches is taken, so that its head
-// is tracked from origin like any other branch.
 func (a *app) pr(number string) error {
 	if number == "" {
 		return a.usageError()

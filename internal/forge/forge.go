@@ -39,7 +39,6 @@ type GitHub struct{ Stderr io.Writer }
 
 func (GitHub) Installed() bool { return installed("gh") }
 
-// Head is a pull request's head branch, which is on origin unless Fork.
 type Head struct {
 	Branch string
 	Fork   bool

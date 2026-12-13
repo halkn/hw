@@ -1,5 +1,3 @@
-// Package worktree keeps a repository's worktrees under <main checkout>/.wt
-// with git alone, and hands back their paths.
 package worktree
 
 import (
@@ -22,8 +20,6 @@ type Worktree struct {
 	Head   string
 }
 
-// Repo is a repository seen from the caller's directory, where a start-point
-// and HEAD are resolved.
 type Repo struct {
 	Main   string
 	dir    string
@@ -31,7 +27,6 @@ type Repo struct {
 	wts    []Worktree
 }
 
-// Open finds the repository dir is in.
 func Open(dir string, stderr io.Writer) (*Repo, error) {
 	r := &Repo{dir: Resolve(dir), stderr: stderr}
 	wts, err := r.Worktrees()
@@ -54,7 +49,6 @@ func At(p, dir string, stderr io.Writer) (*Repo, bool) {
 	return r, true
 }
 
-// Base is the directory every worktree hw makes is under.
 func (r *Repo) Base() string { return r.Main + "/" + dirName }
 
 func (r *Repo) git(args ...string) *exec.Cmd {
@@ -76,7 +70,6 @@ func (r *Repo) ok(args ...string) bool {
 	return err == nil
 }
 
-// loud passes git's output on to stderr, so that stdout carries only paths.
 func (r *Repo) loud(args ...string) error {
 	cmd := r.git(args...)
 	cmd.Stdout, cmd.Stderr = r.stderr, r.stderr
@@ -148,7 +141,6 @@ func (r *Repo) BranchAt(p string) string {
 	return w.Branch
 }
 
-// byName is a worktree named relative to Base.
 func (r *Repo) byName(name string) (string, bool) {
 	p := Resolve(r.Base() + "/" + name)
 	return p, Within(p, r.Base()) && r.isWorktree(p)
@@ -237,8 +229,6 @@ func (r *Repo) validBranch(name string) error {
 	return nil
 }
 
-// add runs `git worktree add args` for the worktree at path, and clears what
-// prepare made for it when git fails.
 func (r *Repo) add(path string, args ...string) (string, error) {
 	r.wts = nil
 	if err := r.loud(r.inMain(append([]string{"worktree", "add"}, args...)...)...); err != nil {
@@ -248,8 +238,6 @@ func (r *Repo) add(path string, args ...string) (string, error) {
 	return path, nil
 }
 
-// prepare makes Base, hidden from the main checkout's git by its own
-// .gitignore, and returns where branch's worktree goes.
 func (r *Repo) prepare(branch string) (string, error) {
 	path := r.Base() + "/" + branch
 	if _, err := os.Lstat(path); err == nil {
@@ -334,7 +322,6 @@ func (r *Repo) Remove(p string, force bool) error {
 	return nil
 }
 
-// prune removes the directories a worktree of a branch with / left empty.
 func (r *Repo) prune(dir string) {
 	for Within(dir, r.Base()) && dir != r.Base() && os.Remove(dir) == nil {
 		dir = filepath.Dir(dir)
@@ -389,7 +376,6 @@ func resolveAbs(p string) string {
 	return filepath.Join(resolveAbs(parent), filepath.Base(p))
 }
 
-// Within reports whether p is dir or under it.
 func Within(p, dir string) bool {
 	return p == dir || strings.HasPrefix(p, dir+"/")
 }

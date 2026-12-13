@@ -68,14 +68,11 @@ type Env struct {
 	Stdout, Stderr io.Writer
 	Getenv         func(string) string
 	Home           string
-	// Dir is the working directory: the repository a target is looked up in,
-	// where a start-point is resolved, and the worktree -d refuses to remove
-	// from under the caller.
-	Dir    string
-	Herdr  Herdr
-	GitHub GitHub
-	Azure  Azure
-	Rpo    Rpo
+	Dir            string
+	Herdr          Herdr
+	GitHub         GitHub
+	Azure          Azure
+	Rpo            Rpo
 	// Terminal returns the terminal to draw a picker on, or nil when stdin
 	// or stderr is not one.
 	Terminal func() (*os.File, error)
@@ -137,8 +134,6 @@ func (a *app) usageError() error {
 	return errSilent
 }
 
-// Every argument that is not a flag is a target, so no name is taken for a
-// command.
 func (a *app) dispatch(args []string) error {
 	m := modeSwitch
 	var targets []string

@@ -79,7 +79,6 @@ func TestSwitchStartPoint(t *testing.T) {
 		t.Errorf("unknown start-point: exit %d, %q", r.code, r.stderr)
 	}
 
-	// HEAD and a start-point are read where the caller stands.
 	f.git(f.wt+"/based", "commit", "-q", "--allow-empty", "-m", "ahead")
 	ahead := f.git(f.wt+"/based", "rev-parse", "HEAD")
 	if r := f.runIn(f.wt+"/based", "from-here"); r.code != 0 {
@@ -98,7 +97,6 @@ func TestSwitchStartPoint(t *testing.T) {
 func TestSwitchByPathAndByName(t *testing.T) {
 	f := newFixture(t)
 	f.mustRun("feat/x")
-	// From outside any repository, a path is enough.
 	if r := f.runIn(f.scratch, f.wt+"/feat/x"); r.code != 0 || lastLine(r.stdout) != f.wt+"/feat/x" {
 		t.Errorf("by path: exit %d, %q, %q", r.code, r.stdout, r.stderr)
 	}
@@ -109,7 +107,6 @@ func TestSwitchByPathAndByName(t *testing.T) {
 		t.Error("a start-point with a worktree path should fail")
 	}
 
-	// A worktree named apart from its branch is found by its name under .wt.
 	f.git(f.main, "worktree", "add", "-q", "-b", "user/topic", f.wt+"/topic")
 	if got := lastLine(f.mustRun("topic").stdout); got != f.wt+"/topic" {
 		t.Errorf("by name = %q", got)
@@ -118,7 +115,6 @@ func TestSwitchByPathAndByName(t *testing.T) {
 		t.Errorf("by branch = %q", got)
 	}
 
-	// A branch checked out in the main checkout is opened there.
 	if got := lastLine(f.mustRun("main").stdout); got != f.main {
 		t.Errorf("main = %q", got)
 	}
@@ -158,7 +154,6 @@ func TestSwitchInsideHerdr(t *testing.T) {
 		t.Errorf("main checkout open already: %q", f.herdr.log)
 	}
 
-	// A popup is told by the workspace it ran over.
 	delete(f.env, "HERDR_ENV")
 	f.env["HERDR_ACTIVE_WORKSPACE_ID"] = "w1"
 	f.herdr.log = nil
@@ -378,7 +373,6 @@ func TestRemoveTargets(t *testing.T) {
 	f.mustRun("by-path")
 	f.mustRun("by-branch")
 	f.git(f.main, "worktree", "add", "-q", "-b", "user/named", f.wt+"/named")
-	// Every target is tried.
 	if r := f.run("-d", "nowhere", f.wt+"/by-path", "by-branch", "named"); r.code != 1 {
 		t.Errorf("exit %d", r.code)
 	}
@@ -489,8 +483,6 @@ func TestRemoveHerdrFailures(t *testing.T) {
 	}
 }
 
-// Outside herdr, -d removes with git alone; inside, a herdr that does not
-// answer is a refusal.
 func TestRemoveWithoutHerdr(t *testing.T) {
 	f := newFixture(t)
 	f.mustRun("offline")
@@ -526,7 +518,6 @@ func TestUsage(t *testing.T) {
 	if r := f.run("--help"); r.code != 0 || !strings.HasPrefix(r.stdout, "usage:") {
 		t.Errorf("help: exit %d, %q", r.code, r.stdout)
 	}
-	// What used to be a command is a branch now.
 	if r := f.mustRun("list"); lastLine(r.stdout) != f.wt+"/list" {
 		t.Errorf("list: %q", r.stdout)
 	}
@@ -596,7 +587,6 @@ func TestRemovalRows(t *testing.T) {
 	}
 }
 
-// A refused -d is offered once more as -D; nothing else is asked.
 func TestRemoveChosenOffersForce(t *testing.T) {
 	f := newFixture(t)
 	f.mustRun("kept")
@@ -625,7 +615,6 @@ func TestRemoveChosenOffersForce(t *testing.T) {
 		t.Error("not removed after a yes")
 	}
 
-	// Under -D there is nothing more to offer.
 	f.mustRun("busy")
 	f.workspace(herdr.Workspace{ID: "w3", Number: 3, Path: f.wt + "/busy"})
 	f.herdr.fail["close-w3"] = true

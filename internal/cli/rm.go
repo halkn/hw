@@ -23,9 +23,6 @@ type rmPlan struct {
 	panesToCheck []string
 }
 
-// A workspace on the worktree is closed, and so is one with no checkout whose
-// panes are all inside it, unless it is the focused one. Any other pane inside
-// is only named.
 func (a *app) plan(ws []herdr.Workspace, wtPath string) (rmPlan, error) {
 	var p rmPlan
 	for _, w := range ws {
@@ -107,7 +104,6 @@ func (a *app) removeOne(repo *worktree.Repo, wtPath string, force bool) error {
 	return closeErr
 }
 
-// Every target is tried; the exit status is the last failure's.
 func (a *app) remove(targets []string, force bool) error {
 	code := 0
 	for _, target := range targets {
