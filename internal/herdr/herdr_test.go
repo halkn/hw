@@ -96,8 +96,8 @@ func TestActionArguments(t *testing.T) {
 	for _, err := range []error{
 		c.OpenWorktree("/r/main", "/w/o/r/b"),
 		c.CreateWorkspace("/r/main"),
-		c.RemoveWorktree("w3", true),
-		c.RemoveWorktree("w4", false),
+		c.FocusWorkspace("w3"),
+		c.CloseWorkspace("w4"),
 	} {
 		if err != nil {
 			t.Fatal(err)
@@ -106,8 +106,8 @@ func TestActionArguments(t *testing.T) {
 	want := []string{
 		"herdr worktree open --cwd /r/main --path /w/o/r/b --focus",
 		"herdr workspace create --cwd /r/main --focus",
-		"herdr worktree remove --workspace w3 --force",
-		"herdr worktree remove --workspace w4",
+		"herdr workspace focus w3",
+		"herdr workspace close w4",
 	}
 	if calls := testutil.Calls(t, log); !slices.Equal(calls, want) {
 		t.Errorf("calls = %q", calls)

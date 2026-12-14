@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"os/exec"
 	"strconv"
 	"strings"
 
@@ -10,27 +11,28 @@ import (
 
 type row struct {
 	display string
-	action  string
 	arg     string
-	dir     string
 }
 
 // lstrip rather than short, which turns into heads/<name> when a tag shares
 // the name.
 func (a *app) branchRows() ([]row, error) {
-	wts, err := a.worktrees(".")
+	repo, err := a.repoHere()
 	if err != nil {
 		return nil, err
 	}
-	main := wts[0].path
+	wts, err := repo.Worktrees()
+	if err != nil {
+		return nil, err
+	}
 	held := map[string]bool{}
 	for _, w := range wts {
-		if w.branch != "" {
-			held[w.branch] = true
+		if w.Branch != "" {
+			held[w.Branch] = true
 		}
 	}
 	refs := func(lstrip, prefix string) []string {
-		out, _ := a.gitOut(main, "for-each-ref", "--sort=-committerdate", "--format=%(refname:lstrip="+lstrip+")", prefix)
+		out, _ := a.gitOut(repo.Main, "for-each-ref", "--sort=-committerdate", "--format=%(refname:lstrip="+lstrip+")", prefix)
 		if out == "" {
 			return nil
 		}
@@ -56,10 +58,11 @@ func (a *app) branchRows() ([]row, error) {
 }
 
 func (a *app) prRows() ([]row, error) {
-	if _, err := a.mainCheckout("."); err != nil {
+	repo, err := a.repoHere()
+	if err != nil {
 		return nil, err
 	}
-	host, err := a.host()
+	host, err := a.host(repo.Main)
 	if err != nil {
 		return nil, err
 	}
@@ -88,78 +91,33 @@ func (a *app) prRows() ([]row, error) {
 	return rows, nil
 }
 
-func (a *app) cleanupRows() ([]row, error) {
-	root := a.resolve(a.root())
-	ws, err := a.workspaces()
+func (a *app) removalRows() ([]row, error) {
+	repo, err := a.repoHere()
 	if err != nil {
 		return nil, err
 	}
-	listed := map[string]bool{}
-	// The focused worktree is left out whichever workspace stands on it.
-	for _, w := range ws {
-		if a.isFocused(w) && w.Path != "" {
-			listed[a.resolve(w.Path)] = true
-		}
+	wts, err := repo.Worktrees()
+	if err != nil {
+		return nil, err
 	}
+	ws, _ := a.workspaces()
 	var rows []row
-	for _, w := range ws {
-		if a.isFocused(w) {
+	for _, w := range wts {
+		if repo.Removable(w.Path) != nil {
 			continue
 		}
-		dir := w.Path
-		if dir != "" {
-			dir = a.resolve(dir)
+		shown := strings.TrimPrefix(w.Path, repo.Base()+"/")
+		if w.Branch != "" && w.Branch != shown {
+			shown += " (" + w.Branch + ")"
 		}
-		if inLayout(dir, root) {
-			if listed[dir] {
-				continue
-			}
-			listed[dir] = true
-			rows = append(rows, row{display: fmt.Sprintf("[%d] %s", w.Number, label(dir, root)), action: "rm", arg: dir, dir: dir})
-			continue
-		}
-		shown := w.Label
-		if dir != "" {
-			shown = dir
-			if a.env.Home != "" && within(dir, a.env.Home) {
-				shown = "~" + strings.TrimPrefix(dir, a.env.Home)
+		for _, s := range ws {
+			if a.on(s, w.Path) {
+				shown += fmt.Sprintf("  [%d]", s.Number)
 			}
 		}
-		rows = append(rows, row{display: fmt.Sprintf("[%d] %s", w.Number, shown), action: "close", arg: w.ID, dir: dir})
-	}
-	for _, dir := range layoutDirs(root) {
-		if !listed[dir] {
-			rows = append(rows, row{display: "[-] " + label(dir, root), action: "rm", arg: dir, dir: dir})
-		}
+		rows = append(rows, row{display: shown, arg: w.Path})
 	}
 	return rows, nil
-}
-
-func (a *app) printRows(rows []row, err error) error {
-	for _, r := range rows {
-		fmt.Fprintf(a.env.Stdout, "%s\t%s\n", r.display, r.arg)
-	}
-	return err
-}
-
-func (a *app) cmdBranches() error { return a.printRows(a.branchRows()) }
-
-func (a *app) cmdPRs() error { return a.printRows(a.prRows()) }
-
-func (a *app) cmdSpaces() error {
-	rows, err := a.cleanupRows()
-	for _, r := range rows {
-		fmt.Fprintf(a.env.Stdout, "%s\t%s\t%s\t%s\n", r.display, r.action, r.arg, r.dir)
-	}
-	return err
-}
-
-func (a *app) cmdList() error {
-	root := a.resolve(a.root())
-	for _, dir := range layoutDirs(root) {
-		fmt.Fprintf(a.env.Stdout, "%s\t%s\n", label(dir, root), dir)
-	}
-	return nil
 }
 
 func (a *app) focusedCheckout() (string, error) {
@@ -182,11 +140,9 @@ func (a *app) focusedCheckout() (string, error) {
 	return "", failf("the focused workspace has no checkout")
 }
 
-func (a *app) cmdFocused() error {
-	dir, err := a.focusedCheckout()
-	if err != nil {
-		return err
-	}
-	fmt.Fprintln(a.env.Stdout, dir)
-	return nil
+func (a *app) gitOut(dir string, args ...string) (string, error) {
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Dir = a.env.Dir
+	out, err := cmd.Output()
+	return strings.TrimSuffix(string(out), "\n"), err
 }
